@@ -5,7 +5,6 @@ const uint16_t Flash_Speed = CLKDIV(2);
 
 #ifndef DISABLE_KV
 
-static bool kv_init = false;
 const uint32_t LFS_FLASH_BASE_ADDR = 0x083E0000;
 const uint32_t LFS_FLASH_SIZE = 0x20000;
 static uint8_t lfs_read_cache[RTL_KV_CACHE_SIZE] __attribute__((aligned(8)));
@@ -109,22 +108,6 @@ int lfs_diskio_sync(const struct lfs_config* c)
 {
 	(void)c;
 	return LFS_ERR_OK;
-}
-
-void stub_kv_init(void)
-{
-	if(!kv_init)
-	{
-		kv_init = true;
-		g_nor_lfs_cfg.block_count = LFS_FLASH_SIZE / 4096;
-		int ret = lfs_mount(&g_lfs, &g_nor_lfs_cfg);
-		if(ret == LFS_ERR_NOTFMT)
-		{
-			lfs_format(&g_lfs, &g_nor_lfs_cfg);
-			lfs_mount(&g_lfs, &g_nor_lfs_cfg);
-		}
-		rt_kv_init();
-	}
 }
 
 #endif

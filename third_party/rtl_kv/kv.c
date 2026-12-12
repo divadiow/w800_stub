@@ -2,6 +2,8 @@
 #include "../littlefs/lfs.h"
 
 extern lfs_t g_lfs;
+extern struct lfs_config g_nor_lfs_cfg;
+extern const uint32_t LFS_FLASH_SIZE;
 int DiagSnPrintf(char* buf, size_t size, const char* fmt, ...);
 
 /* The command loop serializes all KV operations. */
@@ -18,10 +20,41 @@ static int make_path(const char* key)
 	return 1;
 }
 
-int rt_kv_init(void)
+/* Never format unknown data. Only an explicit SET can initialise erased storage. */
+static int partition_blank(const struct lfs_config* cfg)
 {
-	int ret = lfs_mkdir(&g_lfs, "KV");
-	return ret == LFS_ERR_EXIST ? 0 : ret;
+	for(lfs_block_t b = 0; b < cfg->block_count; ++b)
+	{
+		for(lfs_off_t off = 0; off < cfg->block_size; off += sizeof(file_cache))
+		{
+			if(cfg->read(cfg, b, off, file_cache, sizeof(file_cache))) return 0;
+			for(unsigned i = 0; i < sizeof(file_cache); ++i)
+				if(file_cache[i] != 0xff) return 0;
+		}
+	}
+	return 1;
+}
+
+int rt_kv_unmount(void)
+{
+	return lfs_unmount(&g_lfs);
+}
+
+int rt_kv_mount(int writing)
+{
+	struct lfs_config* cfg = &g_nor_lfs_cfg;
+	cfg->block_count = LFS_FLASH_SIZE / cfg->block_size;
+	int ret = lfs_mount(&g_lfs, cfg);
+	if(writing && ret == LFS_ERR_NOTFMT && partition_blank(cfg))
+	{
+		ret = lfs_format(&g_lfs, cfg);
+		if(!ret) ret = lfs_mount(&g_lfs, cfg);
+	}
+	if(ret || !writing) return ret;
+	ret = lfs_mkdir(&g_lfs, "KV");
+	if(ret == LFS_ERR_EXIST) return 0;
+	if(ret) rt_kv_unmount();
+	return ret;
 }
 
 int32_t rt_kv_set(const char* key, const void* val, int32_t len)

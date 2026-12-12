@@ -632,6 +632,16 @@ static void packet_receive_handle(uint8_t type, uint32_t off, uint32_t len)
 	}
 }
 
+#if (PLATFORM_RTL8721DA || PLATFORM_RTL8720E) && !defined(DISABLE_KV)
+/* Mount per command so a raw erase or restore cannot leave a stale filesystem. */
+static int mount_kv(int writing)
+{
+	extern const uint32_t LFS_FLASH_BASE_ADDR, LFS_FLASH_SIZE;
+	return range_is_within(LFS_FLASH_BASE_ADDR - FLASH_BASE, LFS_FLASH_SIZE, 0, flash_size)
+		&& rt_kv_mount(writing) == 0;
+}
+#endif
+
 static void handle_obk_frame(void)
 {
 	uint8_t type, l0, l1, crc;
@@ -911,17 +921,18 @@ static void handle_obk_frame(void)
 		case OBK_CMD_KV_GET:
 		{
 #if (PLATFORM_RTL8721DA || PLATFORM_RTL8720E) && !defined(DISABLE_KV)
-			void stub_kv_init(void);
-			stub_kv_init();
+			if(!mount_kv(0)) { obk_ack(type, OBK_STATUS_ERROR); return; }
 			char kvname[255] = { 0 };
 			strncpy((char*)&kvname, (const char*)cmd_buf, data_len);
 			int kvsize = rt_kv_size(kvname);
 			if(kvsize <= 0)
 			{
+				rt_kv_unmount();
 				obk_ack(type, OBK_STATUS_ERROR);
 				return;
 			}
 			rt_kv_get(kvname, &cmd_buf, kvsize);
+			rt_kv_unmount();
 			obk_data_reply(type, cmd_buf, kvsize, OBK_STATUS_SUCCESS);
 #else
 			obk_ack(type, OBK_STATUS_NOT_SUPPORTED);
@@ -931,13 +942,13 @@ static void handle_obk_frame(void)
 		case OBK_CMD_KV_SET:
 		{
 #if (PLATFORM_RTL8721DA || PLATFORM_RTL8720E) && !defined(DISABLE_KV)
-			void stub_kv_init(void);
-			stub_kv_init();
+			if(!mount_kv(1)) { obk_ack(type, OBK_STATUS_ERROR); return; }
 			unsigned char namelen = cmd_buf[0];
 			char kvname[255] = { 0 };
 			strncpy((char*)&kvname, (const char*)cmd_buf + 3, namelen);
 			uint16_t datasize = load_le16(cmd_buf + 1);
 			rt_kv_set(kvname, cmd_buf + 3 + namelen, datasize);
+			rt_kv_unmount();
 			obk_ack(type, OBK_STATUS_SUCCESS);
 #else
 			obk_ack(type, OBK_STATUS_NOT_SUPPORTED);
