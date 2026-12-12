@@ -20,7 +20,8 @@ static unsigned get_byte(unsigned n){assert(pending[n]);pending[n]--;consumed++;
 static void uart_init_gd(unsigned index){(void)index;}
 static unsigned control,mock_status,started;
 #define GD32_FMC_CTL control
-#define GD32_FMC_STAT mock_status
+static unsigned after_start;
+#define GD32_FMC_STAT ((control&GD32_FMC_START)?after_start:mock_status)
 #define GD32_FMC_TIMEOUT 10
 #define GD32_FMC_BUSY 1
 #define GD32_FMC_WPERR (1u<<4)
@@ -47,4 +48,12 @@ int main(void){
     assert(!uart_getc_timeout(&byte,3));
     assert(consumed==1);
  }
+ for(int before=0;before<=2;before++) for(int after=0;after<=2;after++){
+    control=started=0;
+    mock_status=before==2 ? GD32_FMC_WPERR : before;
+    after_start=after==2 ? GD32_FMC_WPERR : after;
+    assert(flash_erase_chip()==(!before && !after));
+    assert(started==!before && !(control&GD32_FMC_MER));
+ }
+ puts("GD32 UART, geometry and erase status passed");
 }

@@ -232,16 +232,17 @@ int flash_erase_chip(void)
 	gd32_fmc_unlock();
 	gd32_fmc_clear_operation_flags();
 
-	if(gd32_fmc_wait_ready())
+	int ok = gd32_fmc_wait_ready();
+	if(ok)
 	{
 		GD32_FMC_CTL |= GD32_FMC_MER;
 		GD32_FMC_CTL |= GD32_FMC_START;
-		(void)gd32_fmc_wait_ready();
+		ok = gd32_fmc_wait_ready();
 		GD32_FMC_CTL &= ~GD32_FMC_MER;
 	}
 
 	gd32_fmc_lock();
-	return 1;
+	return ok;
 }
 
 int sha256_memory_hardware(uint32_t addr, uint32_t len)
