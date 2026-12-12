@@ -170,6 +170,8 @@ int flash_program_page(uint32_t off, const uint8_t* data)
 	if(!spi_bus_ready(SOC_SPI0_BASE)) return 0;
 	if(spi_fifo_reset(SOC_SPI0_BASE)) return 0;
 
+	// The command register starts the transaction. Latch the address first.
+	WRITE_REG32(SOC_SPI0_BASE + 0x28, off);
 	if(spi_mode == SPI_MODE_QUAD)
 	{
 		WRITE_REG32(SOC_SPI0_BASE + 0x20, SPI_TRANSCTRL_CMD_EN | SPI_TRANSCTRL_ADDR_EN | SPI_TRANSCTRL_TRAMODE_WO | SPI_TRANSCTRL_DUALQUAD_QUAD | SPI_TRANSCTRL_WCNT(FLASH_PAGE_SIZE - 1));
@@ -180,8 +182,6 @@ int flash_program_page(uint32_t off, const uint8_t* data)
 		WRITE_REG32(SOC_SPI0_BASE + 0x20, SPI_TRANSCTRL_CMD_EN | SPI_TRANSCTRL_ADDR_EN | SPI_TRANSCTRL_TRAMODE_WO | SPI_TRANSCTRL_WCNT(FLASH_PAGE_SIZE - 1));
 		WRITE_REG32(SOC_SPI0_BASE + 0x24, SPIFLASH_CMD_PP);
 	}
-
-	WRITE_REG32(SOC_SPI0_BASE + 0x28, off);
 
 	uint32_t words = (FLASH_PAGE_SIZE + 3) / 4;
 
