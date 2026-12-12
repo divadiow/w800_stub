@@ -32,6 +32,9 @@ uint32_t flash_size_from_jedec(uint32_t id)
 
 static int flash_write_valid(uint32_t off, uint32_t len)
 {
+#ifdef FLASH_WRITE_MIN_OFFSET
+	if(off < FLASH_WRITE_MIN_OFFSET) return 0;
+#endif
 	return !(off % FLASH_SECTOR_SIZE) && range_is_within(off, len, 0, flash_size);
 }
 

@@ -127,6 +127,8 @@ int8_t uart_getc_timeout(uint8_t* out, uint32_t loops)
 
 void flash_program_page(uint32_t off, const uint8_t* data)
 {
+	if(off < FLASH_WRITE_MIN_OFFSET || off % FLASH_PAGE_SIZE ||
+		!range_is_within(off, FLASH_PAGE_SIZE, 0, flash_size)) return;
 	const alias_u32* words = (const alias_u32*)(const void*)data;
 	for(uint32_t i = 0U; i < FLASH_PAGE_SIZE / 4U; i++)
 	{
@@ -140,6 +142,8 @@ void flash_program_page(uint32_t off, const uint8_t* data)
 
 int flash_erase_range(uint32_t off, uint32_t len)
 {
+	if(off < FLASH_WRITE_MIN_OFFSET || off % FLASH_SECTOR_SIZE || len % FLASH_SECTOR_SIZE ||
+		!range_is_within(off, len, 0, flash_size)) return 0;
 	uint32_t end = off + len;
 	while(off < end)
 	{
