@@ -921,18 +921,22 @@ static void handle_obk_frame(void)
 		case OBK_CMD_KV_GET:
 		{
 #if (PLATFORM_RTL8721DA || PLATFORM_RTL8720E) && !defined(DISABLE_KV)
-			if(!mount_kv(0)) { obk_ack(type, OBK_STATUS_ERROR); return; }
-			char kvname[255] = { 0 };
-			strncpy((char*)&kvname, (const char*)cmd_buf, data_len);
-			int kvsize = rt_kv_size(kvname);
-			if(kvsize <= 0)
+			if(!data_len || data_len > MAX_KEY_LENGTH - 3)
 			{
-				rt_kv_unmount();
+				obk_ack(type, OBK_STATUS_LEN_ERROR);
+				return;
+			}
+			if(!mount_kv(0)) { obk_ack(type, OBK_STATUS_ERROR); return; }
+			char kvname[MAX_KEY_LENGTH] = { 0 };
+			memcpy(kvname, cmd_buf, data_len);
+			int kvsize = rt_kv_size(kvname);
+			bool ok = kvsize > 0 && (uint32_t)kvsize <= sizeof(cmd_buf)
+				&& rt_kv_get(kvname, cmd_buf, kvsize) == 0;
+			if(rt_kv_unmount() || !ok)
+			{
 				obk_ack(type, OBK_STATUS_ERROR);
 				return;
 			}
-			rt_kv_get(kvname, &cmd_buf, kvsize);
-			rt_kv_unmount();
 			obk_data_reply(type, cmd_buf, kvsize, OBK_STATUS_SUCCESS);
 #else
 			obk_ack(type, OBK_STATUS_NOT_SUPPORTED);
@@ -942,14 +946,19 @@ static void handle_obk_frame(void)
 		case OBK_CMD_KV_SET:
 		{
 #if (PLATFORM_RTL8721DA || PLATFORM_RTL8720E) && !defined(DISABLE_KV)
-			if(!mount_kv(1)) { obk_ack(type, OBK_STATUS_ERROR); return; }
-			unsigned char namelen = cmd_buf[0];
-			char kvname[255] = { 0 };
-			strncpy((char*)&kvname, (const char*)cmd_buf + 3, namelen);
+			if(data_len < 3U) { obk_ack(type, OBK_STATUS_LEN_ERROR); return; }
+			uint8_t namelen = cmd_buf[0];
 			uint16_t datasize = load_le16(cmd_buf + 1);
-			rt_kv_set(kvname, cmd_buf + 3 + namelen, datasize);
-			rt_kv_unmount();
-			obk_ack(type, OBK_STATUS_SUCCESS);
+			if(!namelen || namelen > MAX_KEY_LENGTH - 3 || 3U + namelen + datasize != data_len)
+			{
+				obk_ack(type, OBK_STATUS_LEN_ERROR);
+				return;
+			}
+			if(!mount_kv(1)) { obk_ack(type, OBK_STATUS_ERROR); return; }
+			char kvname[MAX_KEY_LENGTH] = { 0 };
+			memcpy(kvname, cmd_buf + 3, namelen);
+			int ret = rt_kv_set(kvname, cmd_buf + 3 + namelen, datasize);
+			obk_ack(type, (rt_kv_unmount() || ret) ? OBK_STATUS_ERROR : OBK_STATUS_SUCCESS);
 #else
 			obk_ack(type, OBK_STATUS_NOT_SUPPORTED);
 #endif

@@ -5,7 +5,7 @@
 #include "rtl_kv/kv.h"
 
 static uint8_t image[32][4096], read_cache[256], prog_cache[256], lookahead[8];
-static unsigned writes;
+static unsigned writes, fail;
 lfs_t g_lfs;
 const uint32_t LFS_FLASH_SIZE = sizeof(image);
 
@@ -29,6 +29,7 @@ static int program(const struct lfs_config* c, lfs_block_t b, lfs_off_t off, con
 {
 	assert(b < 32 && off + len <= 4096);
 	writes++;
+	if(fail) return LFS_ERR_IO;
 	for(unsigned i = 0; i < len; i++) image[b][off + i] &= ((const uint8_t*)src)[i];
 	return 0;
 }
@@ -37,6 +38,7 @@ static int erase(const struct lfs_config* c, lfs_block_t b)
 {
 	assert(b < 32);
 	writes++;
+	if(fail) return LFS_ERR_IO;
 	memset(image[b], 0xff, 4096);
 	return 0;
 }
@@ -68,5 +70,15 @@ int main(void)
 	assert(!rt_kv_get("ObkCfg", got, sizeof(got)));
 	assert(!memcmp(got, value, sizeof(value)));
 	assert(!rt_kv_unmount() && !writes);
+	assert(!rt_kv_mount(1));
+	value[0] = 0x33;
+	fail = 1;
+	assert(rt_kv_set("ObkCfg", value, sizeof(value)) < 0);
+	fail = 0;
+	assert(!rt_kv_unmount());
+	assert(!rt_kv_mount(0));
+	assert(!rt_kv_get("ObkCfg", got, sizeof(got)) && got[0] == 0x5a);
+	assert(rt_kv_get("ObkCfg", got, sizeof(got) + 1) < 0);
+	assert(!rt_kv_unmount());
 	puts("Realtek KV OK");
 }
