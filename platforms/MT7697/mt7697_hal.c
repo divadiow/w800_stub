@@ -150,9 +150,8 @@ static void flash_unprotect(void)
 
 	if(sr & 0x1C)
 	{
-		//sr &= ~(0x1C);
 		cmd[0] = 0x01;
-		cmd[1] = 0;// sr;
+		cmd[1] = sr & ~0x1C;
 
 		sfc_cmd(cmd, 2, NULL, 0);
 		flash_wait_ready();
