@@ -226,12 +226,12 @@ int flash_erase_range(uint32_t src, uint32_t len)
 	{
 		if((cur % 0x10000U == 0) && (end - cur >= 0x10000U))
 		{
-			flash_erase_cmd(cur, SPIFLASH_CMD_BE);
+			if(flash_erase_cmd(cur, SPIFLASH_CMD_BE) != 0) return 0;
 			cur += 0x10000U;
 		}
 		else
 		{
-			flash_erase_cmd(cur, SPIFLASH_CMD_SE);
+			if(flash_erase_cmd(cur, SPIFLASH_CMD_SE) != 0) return 0;
 			cur += 0x1000U;
 		}
 	}
@@ -244,7 +244,7 @@ int flash_erase_range(uint32_t src, uint32_t len)
 int flash_erase_chip()
 {
 	flash_write_enable();
-	spi_cmd_none(SPIFLASH_CMD_CE);
+	if(spi_cmd_none(SPIFLASH_CMD_CE) != 0) return 0;
 	flash_wait_busy();
 	nds32_dcache_invalidate();
 	return 1;
