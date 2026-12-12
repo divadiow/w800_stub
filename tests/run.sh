@@ -37,3 +37,17 @@ sed -n '/^static bool uart_selected;/p; /^int8_t uart_getc_timeout(/,/^}/p; /^vo
         /^static int gd32_fmc_wait_ready(/,/^}/p; /^void flash_init(/,/^}/p; /^int flash_erase_chip(/,/^}/p' "$gd" >"$t/gd.inc"
 "${cc[@]}" tests/gd.c -o "$t/gd"
 "$t/gd"
+
+common=(-Wno-int-to-pointer-cast -Wno-pointer-to-int-cast -DPLATFORM_W800=1
+        tests/common.c platforms/hal_generic.c "${miniz[@]}")
+"${cc[@]}" "${common[@]}" -o "$t/common"
+python3 - <<'PYTHON' | "$t/common"
+import struct, sys, zlib
+data = bytes((i*31 + i//257) & 255 for i in range(65536))
+for n in (1,127,128,129,255,256,257,512,1023,1024,4095,4096,4097,8193,
+          20481,24575,24576,25000,32768,65536):
+    compressed = zlib.compress(data[:n])[2:-4]
+    sys.stdout.buffer.write(struct.pack('<I', len(compressed)) + compressed)
+PYTHON
+"${cc[@]}" "${common[@]}" -DNO_MINIZ_COMPRESSION -DNO_MINIZ_DECOMPRESSION -o "$t/minimal"
+"$t/minimal"
