@@ -374,9 +374,10 @@ int read_otp(void)
 #endif
 
 __attribute__((weak))
-void stub_flash_read(void* dest, uint32_t off, size_t len)
+int stub_flash_read(void* dest, uint32_t off, size_t len)
 {
 	memcpy(dest, (void*)(FLASH_BASE + off), len);
+	return 1;
 }
 
 __attribute__((weak))

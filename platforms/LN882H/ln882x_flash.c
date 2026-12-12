@@ -260,7 +260,7 @@ void hal_spi_cmd(uint8_t cmd)
 	cache_enable();
 }
 
-void stub_flash_read(void* dest, uint32_t off, size_t len)
+int stub_flash_read(void* dest, uint32_t off, size_t len)
 {
 	uint32_t addr = off;
 	uint32_t remain = len;
@@ -276,4 +276,5 @@ void stub_flash_read(void* dest, uint32_t off, size_t len)
 		remain -= slen;
 	}
 	cache_enable();
+	return 1;
 }

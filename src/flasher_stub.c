@@ -117,7 +117,10 @@ static void xmodem_send_memory(uint32_t addr, uint32_t len, bool raw)
 		packet[0] = use_1k ? STX : SOH;
 		packet[1] = block;
 		packet[2] = (uint8_t)~block;
-		if(!raw) stub_flash_read(&packet[3], addr + off, chunk);
+		if(!raw)
+		{
+			if(!stub_flash_read(&packet[3], addr + off, chunk)) { uart_putc(CAN); uart_putc(CAN); return; }
+		}
 		else memcpy(&packet[3], (void*)(addr + off), chunk);
 		memset(&packet[3 + chunk], 0xFF, block_size - chunk);
 		uint32_t pkt_len = 3U + block_size;
@@ -382,7 +385,7 @@ static int flash_blank(uint32_t off, uint32_t len)
 	while(len)
 	{
 		uint32_t chunk = MIN(sizeof(words), len);
-		stub_flash_read(words, off, chunk);
+		if(!stub_flash_read(words, off, chunk)) return 0;
 		if(!buffer_is_erased((const uint8_t*)words, chunk)) return 0;
 		WATCHDOG_REFRESH();
 		off += chunk;
@@ -401,7 +404,7 @@ static int flash_program_checked(uint32_t off, const uint8_t* page)
 	if(buffer_is_erased(page, FLASH_PAGE_SIZE)) return 1;
 	if(!flash_program_page(off, page)) return 0;
 	uint32_t words[FLASH_PAGE_SIZE / 4];
-	stub_flash_read(words, off, sizeof(words));
+	if(!stub_flash_read(words, off, sizeof(words))) return 0;
 	for(uint32_t i = 0; i < FLASH_PAGE_SIZE; ++i)
 		if(((const uint8_t*)words)[i] != page[i]) return 0;
 	return 1;
@@ -439,7 +442,7 @@ static int flash_writer_put_buffer(void* ctx, const uint8_t* buffer, uint32_t le
 					memcpy(cmd_buf, buffer, len);
 					buffer = cmd_buf;
 				}
-				stub_flash_read(sector, off, FLASH_SECTOR_SIZE);
+				if(!stub_flash_read(sector, off, FLASH_SECTOR_SIZE)) return 0;
 			}
 			memcpy(sector + (flash->written - tail_start), buffer, len);
 			flash->written += len;
@@ -651,7 +654,7 @@ static void handle_obk_frame(void)
 			do
 			{
 				tempLen = MIN(MIN(BUF_SIZE, 1024), len);
-				stub_flash_read(cmd_buf, off, tempLen);
+				if(!stub_flash_read(cmd_buf, off, tempLen)) { obk_ack(type, OBK_STATUS_ERROR); return; }
 				obk_data_reply(type, cmd_buf, tempLen, OBK_STATUS_SUCCESS);
 				len -= tempLen;
 				off += tempLen;

@@ -4,10 +4,11 @@
 #include <assert.h>
 
 uint8_t cmd_buf[BUF_SIZE], src[1048576];
-void stub_flash_read(void* dest, uint32_t off, size_t len)
+int stub_flash_read(void* dest, uint32_t off, size_t len)
 {
 	assert(off + len <= sizeof(src));
 	memcpy(dest, src + off, len);
+	return 1;
 }
 static int emit(void* ctx, const uint8_t* p, uint32_t n)
 {

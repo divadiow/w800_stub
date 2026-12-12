@@ -9,7 +9,7 @@
 enum { BASE = 8192, SIZE = 131072 };
 static uint8_t flash[SIZE], expected[SIZE], input[2*SIZE], output[4096], data[65536];
 static unsigned pos, n, tx, erases, pages;
-static int fail_erase, fail_program, crc_ok;
+static int fail_read, fail_erase, fail_program, crc_ok;
 
 void uart_putc(uint8_t c) { assert(tx < sizeof(output)); output[tx++] = c; }
 int8_t uart_getc_timeout(uint8_t* b, uint32_t loops)
@@ -22,10 +22,12 @@ void uart_set_baud(uint32_t baud) {}
 void flash_init(void) {}
 uint8_t get_chip_data(void) { return 4; }
 int crc32_memory(uint32_t a, uint32_t l, uint32_t* r) { *r = 0; return crc_ok; }
-void stub_flash_read(void* p, uint32_t off, size_t len)
+int stub_flash_read(void* p, uint32_t off, size_t len)
 {
+	if(fail_read) return 0;
 	assert(off + len <= SIZE);
 	memcpy(p, flash + off, len);
+	return 1;
 }
 int flash_erase_range(uint32_t off, uint32_t len)
 {
@@ -44,7 +46,7 @@ int flash_program_page(uint32_t off, const uint8_t* p)
 }
 static void command(uint8_t type, uint32_t off, uint32_t len)
 {
-	n = pos = tx = erases = pages = fail_erase = fail_program = 0;
+	fail_read = n = pos = tx = erases = pages = fail_erase = fail_program = 0;
 	flash_size = SIZE;
 	memset(flash, 0x56, SIZE);
 	memcpy(expected, flash, SIZE);
@@ -173,6 +175,11 @@ int main(void)
 		handle_obk_frame();
 		assert(!erases && !pages);
 	}
+	command(0x91, BASE, 255);
+	fail_read = 1;
+	transfer(data, 255, 128);
+	handle_obk_frame();
+	assert(output[tx-1] == CAN && !erases && !pages);
 	for(crc_ok = 0; crc_ok < 2; ++crc_ok)
 	{
 		command(OBK_CMD_FLASH_CRC32, BASE, 4096);

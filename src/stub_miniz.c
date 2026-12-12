@@ -75,7 +75,7 @@ int stub_miniz_deflate_raw(const volatile uint8_t* src, uint32_t len, uint8_t le
 		if(input_len > OUT_SIZE)
 			input_len = OUT_SIZE;
 
-		stub_flash_read(cmd_buf, flash_addr, input_len);
+		if(!stub_flash_read(cmd_buf, flash_addr, input_len)) return 0;
 		flash_addr += input_len;
 		remaining -= input_len;
 

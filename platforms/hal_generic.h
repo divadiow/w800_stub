@@ -209,7 +209,7 @@ uint8_t get_chip_data(void);
 
 int read_otp(void);
 
-void stub_flash_read(void* dest, uint32_t off, size_t len);
+int stub_flash_read(void* dest, uint32_t off, size_t len);
 
 void boot_from_flash();
 

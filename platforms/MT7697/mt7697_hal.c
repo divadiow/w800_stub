@@ -325,7 +325,7 @@ void hal_spi_cmd(uint8_t cmd)
 
 #ifdef PLATFORM_NO_XIP
 
-void stub_flash_read(void* dest, uint32_t off, size_t len)
+int stub_flash_read(void* dest, uint32_t off, size_t len)
 {
 	uint8_t* p = (uint8_t*)dest;
 	uint32_t addr = off;
@@ -347,6 +347,7 @@ void stub_flash_read(void* dest, uint32_t off, size_t len)
 		p += chunk;
 		remain -= chunk;
 	}
+	return 1;
 }
 
 extern uint32_t Crc32Table[256];

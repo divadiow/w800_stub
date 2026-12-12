@@ -63,9 +63,10 @@ int flash_erase_chip()
 	return 1;
 }
 
-void stub_flash_read(void* dest, uint32_t off, size_t len)
+int stub_flash_read(void* dest, uint32_t off, size_t len)
 {
 	Hal_Flash_AddrRead_Internal(0, off, 0, len, dest);
+	return 1;
 }
 
 int crc32_memory(uint32_t addr, uint32_t len, uint32_t* result)
