@@ -192,6 +192,7 @@ int flash_erase_range(uint32_t src, uint32_t len)
 			}
 			flash_erase_4KB(atmp);
 		}
+		spi_flash_flush_cache();
 	}
 	return 1;
 }
@@ -206,7 +207,11 @@ int flash_erase_chip()
 	spi_wip_reset();
 	// Write partitions back, otherwise it would become unbootable unless flashed in ROM mode.
 	// Find ROM function address to write them ourselves?
-	flash_write(FLASH_BASE, (uint8_t*)cmd_buf, FLASH_SECTOR_SIZE);
+	flash_write(0, cmd_buf, FLASH_SECTOR_SIZE);
+	spi_flash_flush_cache();
+	const volatile uint8_t* restored = (const volatile uint8_t*)FLASH_BASE;
+	for(uint32_t i = 0; i < FLASH_SECTOR_SIZE; ++i)
+		if(restored[i] != cmd_buf[i]) return 0;
 	return 1;
 }
 
