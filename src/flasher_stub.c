@@ -714,7 +714,9 @@ static void handle_obk_frame(void)
 		case OBK_CMD_GET_MAC:
 		{
 			uint8_t mac[6];
-			if(!read_factory_mac(mac))
+			int status = read_factory_mac(mac);
+			if(status < 0) { obk_ack(type, OBK_STATUS_ERROR); return; }
+			if(!status)
 			{
 				obk_ack(type, OBK_STATUS_NOT_SUPPORTED);
 				return;
@@ -850,6 +852,7 @@ static void handle_obk_frame(void)
 		case OBK_CMD_GET_CHIP_PRODUCT:
 		{
 			uint8_t len = get_chip_data();
+			if(!len) { obk_ack(type, OBK_STATUS_ERROR); return; }
 			obk_data_reply(type, cmd_buf, len, OBK_STATUS_SUCCESS);
 			break;
 		}
