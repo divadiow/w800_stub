@@ -1,15 +1,22 @@
 #!/bin/bash
-mkdir -p build
-mkdir -p build/all
+set -euo pipefail
+cd "$(dirname "$0")"
 mkdir -p build/all/minimal
 for dir in platforms/*/; do
     platform=${dir%*/}
     platform=${platform##*/}
-    make prebuild PLATFORM="$platform"
-    make PLATFORM="$platform" -j$(nproc) || exit 1
-    cp build/$platform/${platform}_Stub.bin build/all/${platform}_Stub.bin
-    rm -rf build/${platform}
-    make PLATFORM="$platform" -j$(nproc) CLIFLAGS="-DNO_MINIZ_COMPRESSION -DNO_MINIZ_DECOMPRESSION -DDISABLE_KV" || exit 1
-    cp build/$platform/${platform}_Stub.bin build/all/minimal/${platform}_Stub.bin
-    rm -rf build/${platform}
+    for variant in full minimal; do
+        flags=
+        output=build/all
+        if [[ $variant == minimal ]]; then
+            flags="-DNO_MINIZ_COMPRESSION -DNO_MINIZ_DECOMPRESSION -DDISABLE_KV"
+            output=build/all/minimal
+        fi
+        build="build/$variant/$platform"
+        file="${platform}_Stub.bin"
+        rm -f "$build/$file" "$output/$file"
+        make -j"$(nproc)" PLATFORM="$platform" BUILD_DIR="$build" CLIFLAGS="$flags" all
+        gzip -t "$build/$file"
+        cp "$build/$file" "$output/$file"
+    done
 done
