@@ -183,7 +183,14 @@ static int gd32_fmc_wait_ready(void)
 
 void flash_init(void)
 {
-	flash_id = 0x00160000u;
+	// PID0 is returned little-endian by get_chip_data. Its third character
+	// distinguishes 2 MiB (I) and 4 MiB (M) products.
+	switch((GD32_FMC_PID0 >> 16) & 0xffu)
+	{
+		case 'I': flash_id = 0x00150000u; break;
+		case 'M': flash_id = 0x00160000u; break;
+		default: flash_id = 0; break;
+	}
 }
 
 void flash_program_page(uint32_t off, const uint8_t* data)
