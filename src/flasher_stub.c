@@ -409,7 +409,7 @@ static int inflate_flash_put_buffer(void* ctx, const uint8_t* buffer, uint32_t l
 			flash->page_start = flash->off + flash->written;
 			if((flash->page_start & (FLASH_SECTOR_SIZE - 1U)) == 0U)
 			{
-				flash_erase_range(flash->page_start, FLASH_SECTOR_SIZE);
+				if(!flash_erase_range(flash->page_start, FLASH_SECTOR_SIZE)) return 0;
 			}
 		}
 
