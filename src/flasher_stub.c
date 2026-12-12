@@ -666,7 +666,11 @@ static void handle_obk_frame(void)
 			if(data_len != 4U) { obk_ack(type, OBK_STATUS_LEN_ERROR); return; }
 			uint32_t baud = load_le32(cmd_buf);
 			// keep it compatible with original stub
-			uart_set_baud(baud);
+			if(baud < 2U || !uart_try_set_baud(baud))
+			{
+				obk_ack(type, OBK_STATUS_ERROR);
+				return;
+			}
 			delay_loops(BAUD_DELAY);
 			obk_ack(type, OBK_STATUS_SUCCESS);
 			break;

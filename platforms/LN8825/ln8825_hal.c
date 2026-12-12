@@ -19,17 +19,28 @@ int8_t uart_getc_timeout(uint8_t* out, uint32_t loops)
 	return 0;
 }
 
+int uart_try_set_baud(uint32_t baud)
+{
+	if(baud < 2U || baud > APBUS0_CLOCK / 16U) return 0;
+	// Round the complete 16.4 divisor so a fractional carry reaches DLL.
+	uint32_t divisor = (APBUS0_CLOCK + baud / 2U) / baud;
+	if(divisor > 0xfffffU) return 0;
+	uint32_t timeout = 1000000U;
+	while(LN8825_UART_REG(LN8825_UART_STATUS) & LN8825_UART_STATUS_BUSY)
+		if(!--timeout) return 0;
+
+	LN8825_UART_REG(LN8825_UART_LCR) |= LN8825_UART_LCR_DLAB;
+	if(!(LN8825_UART_REG(LN8825_UART_LCR) & LN8825_UART_LCR_DLAB)) return 0;
+	LN8825_UART_REG(LN8825_UART_RBR_THR_DLL) = (divisor >> 4) & 0xff;
+	LN8825_UART_REG(LN8825_UART_DLH) = (divisor >> 12) & 0xff;
+	LN8825_UART_REG(LN8825_UART_DLF) = divisor & 0xf;
+	LN8825_UART_REG(LN8825_UART_LCR) &= ~LN8825_UART_LCR_DLAB;
+	return !(LN8825_UART_REG(LN8825_UART_LCR) & LN8825_UART_LCR_DLAB);
+}
+
 void uart_set_baud(uint32_t baud)
 {
-	uint32_t temp_cal = APBUS0_CLOCK / (baud >> 1U);
-	/* The vendor LL setter declines to change DLAB while status bit 0 is set. */
-	if(!(LN8825_UART_REG(LN8825_UART_STATUS) & LN8825_UART_STATUS_BUSY))
-		LN8825_UART_REG(LN8825_UART_LCR) |= LN8825_UART_LCR_DLAB;
-	LN8825_UART_REG(LN8825_UART_RBR_THR_DLL) = (temp_cal >> 5U) & 0xff;
-	LN8825_UART_REG(LN8825_UART_DLH) = (temp_cal >> 13U) & 0xff;
-	LN8825_UART_REG(LN8825_UART_DLF) = (temp_cal & 1U) ? (((temp_cal >> 1) & 0x0f) + 1U) : ((temp_cal >> 1) & 0x0f);
-	if(!(LN8825_UART_REG(LN8825_UART_STATUS) & LN8825_UART_STATUS_BUSY))
-		LN8825_UART_REG(LN8825_UART_LCR) &= ~LN8825_UART_LCR_DLAB;
+	(void)uart_try_set_baud(baud);
 }
 
 void uart_init(void)

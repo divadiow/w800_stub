@@ -168,6 +168,15 @@ extern uint8_t cmd_buf[BUF_SIZE];
 uint32_t flash_size_from_jedec(uint32_t id);
 
 void uart_set_baud(uint32_t baud);
+#if PLATFORM_LN8825
+int uart_try_set_baud(uint32_t baud);
+#else
+static inline int uart_try_set_baud(uint32_t baud)
+{
+	uart_set_baud(baud);
+	return 1;
+}
+#endif
 
 void uart_init(void);
 
