@@ -227,12 +227,14 @@ int flash_erase_range(uint32_t src, uint32_t len)
 		}
 	}
 
+	Cache_Flush();
 	return 1;
 }
 
 int flash_erase_chip()
 {
 	FLASH_Erase(EraseChip, 0);
+	Cache_Flush();
 	return 1;
 }
 
