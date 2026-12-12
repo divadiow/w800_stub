@@ -157,7 +157,7 @@ typedef struct
 	uint32_t page_start;
 	uint32_t page_len;
 	uint8_t page[FLASH_PAGE_SIZE];
-} inflate_flash_t;
+} flash_writer_t;
 
 typedef uint32_t alias_u32 __attribute__((may_alias));
 

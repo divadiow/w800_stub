@@ -375,7 +375,7 @@ static int xmodem_rx_finish(xmodem_rx_stream_t* stream)
 	return xmodem_rx_next_packet(stream, true);
 }
 
-static int inflate_flash_flush(inflate_flash_t* flash)
+static int flash_writer_flush(flash_writer_t* flash)
 {
 	if(!flash->page_len) return 1;
 	if(buffer_is_erased(flash->page, flash->page_len))
@@ -389,9 +389,9 @@ static int inflate_flash_flush(inflate_flash_t* flash)
 	return 1;
 }
 
-static int inflate_flash_put_buffer(void* ctx, const uint8_t* buffer, uint32_t len)
+static int flash_writer_put_buffer(void* ctx, const uint8_t* buffer, uint32_t len)
 {
-	inflate_flash_t* flash = (inflate_flash_t*)ctx;
+	flash_writer_t* flash = (flash_writer_t*)ctx;
 	if(len > flash->expected_len - flash->written) return 0;
 
 	while(len)
@@ -412,7 +412,7 @@ static int inflate_flash_put_buffer(void* ctx, const uint8_t* buffer, uint32_t l
 		flash->written += chunk;
 		buffer += chunk;
 		len -= chunk;
-		if(flash->page_len == FLASH_PAGE_SIZE && !inflate_flash_flush(flash)) return 0;
+		if(flash->page_len == FLASH_PAGE_SIZE && !flash_writer_flush(flash)) return 0;
 	}
 	return 1;
 }
@@ -420,14 +420,9 @@ static int inflate_flash_put_buffer(void* ctx, const uint8_t* buffer, uint32_t l
 static int xmodem_receive_compressed_flash(uint32_t off, uint32_t len)
 {
 	xmodem_rx_stream_t stream = { 0U, 0U, 1U, 0U, 0U, 0U };
-	inflate_flash_t flash;
-	flash.off = off;
-	flash.expected_len = len;
-	flash.written = 0U;
-	flash.page_start = 0U;
-	flash.page_len = 0U;
-	if(!stub_miniz_inflate_raw(xmodem_rx_get_buffer, &stream, inflate_flash_put_buffer, &flash, len)
-		|| !inflate_flash_flush(&flash) || flash.written != len)
+	flash_writer_t flash = { .off = off, .expected_len = len };
+	if(!stub_miniz_inflate_raw(xmodem_rx_get_buffer, &stream, flash_writer_put_buffer, &flash, len)
+		|| !flash_writer_flush(&flash) || flash.written != len)
 	{
 		if(!stream.failed)
 		{
@@ -441,105 +436,22 @@ static int xmodem_receive_compressed_flash(uint32_t off, uint32_t len)
 
 static int xmodem_receive_flash(uint32_t off, uint32_t len)
 {
-	uint8_t expected_block = 1U;
-	uint32_t written = 0U;
-	uint8_t marker = 0U;
+	xmodem_rx_stream_t stream = { .expected_block = 1U };
+	flash_writer_t flash = { .off = off, .expected_len = len };
 
-	if(!flash_erase_range(off, len))
+	while(flash.written < len)
 	{
-		uart_putc(CAN);
-		uart_putc(CAN);
-		return 0;
-	}
-
-	for(uint32_t tries = 0U; tries < 100U; tries++)
-	{
-		uart_putc(CRC_MODE);
-		if(uart_getc_timeout(&marker, XMODEM_WAIT_LOOPS / 50U)) break;
-	}
-	if(marker != SOH && marker != STX)
-	{
-		uart_putc(CAN);
-		uart_putc(CAN);
-		return 0;
-	}
-
-	while(1)
-	{
-		if(marker == EOT)
+		if(!xmodem_rx_next_packet(&stream, false)) return 0;
+		uint32_t chunk = MIN(len - flash.written, stream.data_len);
+		if(!flash_writer_put_buffer(&flash, xmodem_packet, chunk) ||
+			(flash.written == len && !flash_writer_flush(&flash)))
 		{
-			if(written == len)
-			{
-				uart_putc(ACK);
-				return 1;
-			}
 			uart_putc(CAN);
 			uart_putc(CAN);
 			return 0;
 		}
-		if(marker == CAN) return 0;
-		if(marker != SOH && marker != STX)
-		{
-			uart_putc(NAK);
-		}
-		else
-		{
-			uint32_t block_size = marker == STX ? 1024U : 128U;
-			uint8_t block_no, block_inv, crc_hi, crc_lo;
-			if(!uart_getc_timeout(&block_no, XMODEM_WAIT_LOOPS) ||
-				!uart_getc_timeout(&block_inv, XMODEM_WAIT_LOOPS)) return 0;
-			for(uint32_t i = 0U; i < block_size; i++)
-			{
-				if(!uart_getc_timeout(&xmodem_packet[i], XMODEM_WAIT_LOOPS)) return 0;
-			}
-			if(!uart_getc_timeout(&crc_hi, XMODEM_WAIT_LOOPS) ||
-				!uart_getc_timeout(&crc_lo, XMODEM_WAIT_LOOPS)) return 0;
-			uint16_t received_crc = ((uint16_t)crc_hi << 8) | crc_lo;
-			uint16_t calculated_crc = crc16_xmodem(xmodem_packet, block_size);
-			if(block_inv != (uint8_t)~block_no || received_crc != calculated_crc)
-			{
-				uart_putc(NAK);
-			}
-			else if(block_no == (uint8_t)(expected_block - 1U))
-			{
-				uart_putc(ACK);
-			}
-			else if(block_no != expected_block)
-			{
-				uart_putc(CAN);
-				uart_putc(CAN);
-				return 0;
-			}
-			else
-			{
-				if(written >= len)
-				{
-					uart_putc(CAN);
-					uart_putc(CAN);
-					return 0;
-				}
-				uint32_t chunk = (len - written > block_size) ? block_size : (len - written);
-				uint32_t page_off = 0U;
-				while(page_off < chunk)
-				{
-					uint32_t current_off = off + written + page_off;
-					uint32_t page_len = chunk - page_off;
-					if(page_len > FLASH_PAGE_SIZE) page_len = FLASH_PAGE_SIZE;
-					memset(&xmodem_packet[page_off + page_len], 0xFF,
-						FLASH_PAGE_SIZE - page_len);
-					if(!buffer_is_erased(&xmodem_packet[page_off], page_len))
-					{
-						flash_program_page(current_off, &xmodem_packet[page_off]);
-					}
-					page_off += page_len;
-				}
-				written += chunk;
-				expected_block++;
-				uart_putc(ACK);
-			}
-		}
-		if(!uart_getc_timeout(&marker, XMODEM_WAIT_LOOPS)) return 0;
 	}
+	return xmodem_rx_finish(&stream);
 }
 
 static void packet_receive_handle(uint8_t type, uint32_t off, uint32_t len)
