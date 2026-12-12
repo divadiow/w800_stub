@@ -515,6 +515,7 @@ static void packet_receive_handle(uint8_t type, uint32_t off, uint32_t len)
 	flash_writer_t flash = { .off = off, .expected_len = len };
 	uint32_t remaining = len;
 	uint32_t last_frame_len = 0;
+	uint8_t last_sum = 0;
 
 	while(remaining > 0)
 	{
@@ -536,13 +537,19 @@ static void packet_receive_handle(uint8_t type, uint32_t off, uint32_t len)
 			return;
 		}
 
-		for(uint32_t i = 0; i < frame_len; ++i)
-			if(!uart_getc_timeout(&cmd_buf[i], RX_WAIT_LOOPS)) return;
-
-		uint8_t crc_recv;
+		uint8_t flag, crc_recv, payload_sum = 0;
+		if(!uart_getc_timeout(&flag, RX_WAIT_LOOPS)) return;
+		bool retry = flag == 0x01 && last_frame_len;
+		for(uint32_t i = 1; i < frame_len; ++i)
+		{
+			uint8_t b;
+			if(!uart_getc_timeout(&b, RX_WAIT_LOOPS)) return;
+			payload_sum += b;
+			// A large retransmission must not replace the buffered final sector.
+			if(!retry) cmd_buf[i] = b;
+		}
 		if(!uart_getc_timeout(&crc_recv, RX_WAIT_LOOPS)) return;
-
-		uint8_t sum = obk_crc8_sum((uint8_t*)&hdr, 4) + obk_crc8_sum((uint8_t*)&cmd_buf, frame_len);
+		uint8_t sum = obk_crc8_sum(hdr, 4) + flag + payload_sum;
 
 		if(sum != crc_recv)
 		{
@@ -553,14 +560,16 @@ static void packet_receive_handle(uint8_t type, uint32_t off, uint32_t len)
 		uint32_t data_len = frame_len - 1;
 
 		// A retry of a frame already accepted must not rewind a partly filled page.
-		if(cmd_buf[0] == 0x01 && last_frame_len)
+		if(retry)
 		{
 			if(data_len != last_frame_len) { obk_ack(type, OBK_STATUS_LEN_ERROR); return; }
+			if(payload_sum != last_sum) { obk_ack(type, OBK_STATUS_CRC_ERROR); return; }
 			obk_ack(type, OBK_STATUS_SUCCESS);
 			continue;
 		}
 		if(data_len > remaining) { obk_ack(type, OBK_STATUS_LEN_ERROR); return; }
 		last_frame_len = data_len;
+		last_sum = payload_sum;
 
 		if(type == OBK_CMD_FLASH_DOWNLOAD)
 		{

@@ -142,6 +142,13 @@ int main(void)
 		verify(lengths[i], 0);
 	}
 #endif
+	// A large first frame reaches the scratch sector, followed by a retry
+	// while the last 100 bytes of that sector are still outstanding.
+	command(2, BASE, 22500);
+	frame(data, 22400, 0);
+	frame(data, 22400, 1);
+	frame(data+22400, 100, 0);
+	verify(22500, 1);
 	const uint8_t cmds[] = {0x91, 2,
 #ifndef NO_MINIZ_DECOMPRESSION
 		0x97,
