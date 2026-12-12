@@ -69,3 +69,14 @@ for platform in ECR6600 TR6260; do
     "${cc[@]}" -DPLATFORM_"$platform"=1 tests/nds.c -o "$t/nds"
     "$t/nds"
 done
+
+sed -n '/^int uart_try_set_baud(/,/^}/p' platforms/LN8825/ln8825_hal.c >"$t/baud.inc"
+sed -n '/^#define OTP_LMAP_LEN/p; /^#define LOGICAL_MAP_SECTION_LEN/p; /^#define OTP_LTYP/p;
+        /^#define OTP_GET_LTYP/p; /^#define OTP_LBASE_EFUSE/p' platforms/RTL8720E/rtl8720e_hal.h >"$t/map.inc"
+sed -n '/^static int OTP_Read32(/,/^}/p; /^int OTP_LogicalMap_Read(/,/^}/p;
+        /^int read_efuse(/,/^}/p' platforms/RTL8720E/rtl8720e_hal.c | sed 's/int read_efuse(/int read_map(/' >>"$t/map.inc"
+sed -n '/^int read_efuse(/,/^}/p; /^int read_factory_mac(/,/^}/p' platforms/RTL8710C/rtl8710c_hal.c >"$t/rtl.inc"
+sed -n '/^static void flash_wait_ready(/,/^static void flash_unprotect(/{ /^static void flash_unprotect(/!p; }
+        /^static void flash_unprotect(/,/^}/p; /^int flash_erase_chip(/,/^}/p' platforms/MT7697/mt7697_hal.c >"$t/mt.inc"
+"${cc[@]}" tests/drivers.c -o "$t/drivers"
+"$t/drivers"
