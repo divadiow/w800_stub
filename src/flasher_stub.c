@@ -456,17 +456,15 @@ static int xmodem_receive_flash(uint32_t off, uint32_t len)
 
 static void packet_receive_handle(uint8_t type, uint32_t off, uint32_t len)
 {
-	uint32_t written = 0;
+	flash_writer_t flash = { .off = off, .expected_len = len };
 	uint32_t remaining = len;
 	uint32_t last_frame_len = 0;
-
-	uint8_t page_buf[FLASH_PAGE_SIZE];
-	uint32_t page_off = 0;
 
 	while(remaining > 0)
 	{
 		uint8_t hdr[4];
-		for(int i = 0; i < 4; ++i) uart_getc_inf(&hdr[i]);
+		for(int i = 0; i < 4; ++i)
+			if(!uart_getc_timeout(&hdr[i], RX_WAIT_LOOPS)) return;
 
 		if(hdr[0] != OBK_STUB_MAGIC || hdr[1] != type)
 		{
@@ -476,16 +474,17 @@ static void packet_receive_handle(uint8_t type, uint32_t off, uint32_t len)
 
 		uint16_t frame_len = hdr[2] | (hdr[3] << 8);
 
-		if(frame_len > BUF_SIZE)
+		if(frame_len < 2 || frame_len > BUF_SIZE)
 		{
 			obk_ack(type, OBK_STATUS_LEN_ERROR);
 			return;
 		}
 
-		for(uint32_t i = 0; i < frame_len; ++i) uart_getc_inf(&cmd_buf[i]);
+		for(uint32_t i = 0; i < frame_len; ++i)
+			if(!uart_getc_timeout(&cmd_buf[i], RX_WAIT_LOOPS)) return;
 
 		uint8_t crc_recv;
-		uart_getc_inf(&crc_recv);
+		if(!uart_getc_timeout(&crc_recv, RX_WAIT_LOOPS)) return;
 
 		uint8_t sum = obk_crc8_sum((uint8_t*)&hdr, 4) + obk_crc8_sum((uint8_t*)&cmd_buf, frame_len);
 
@@ -497,49 +496,32 @@ static void packet_receive_handle(uint8_t type, uint32_t off, uint32_t len)
 
 		uint32_t data_len = frame_len - 1;
 
-		if(cmd_buf[0] == 0x01)
+		// A retry of a frame already accepted must not rewind a partly filled page.
+		if(cmd_buf[0] == 0x01 && last_frame_len)
 		{
-			remaining += last_frame_len;
-			written -= last_frame_len;
+			if(data_len != last_frame_len) { obk_ack(type, OBK_STATUS_LEN_ERROR); return; }
+			obk_ack(type, OBK_STATUS_SUCCESS);
+			continue;
 		}
+		if(data_len > remaining) { obk_ack(type, OBK_STATUS_LEN_ERROR); return; }
 		last_frame_len = data_len;
-
-		const uint8_t* p = &cmd_buf[1];
 
 		if(type == OBK_CMD_FLASH_DOWNLOAD)
 		{
-			while(data_len)
+			if(!flash_writer_put_buffer(&flash, cmd_buf + 1, data_len) ||
+				(data_len == remaining && !flash_writer_flush(&flash)))
 			{
-				uint32_t chunk = FLASH_PAGE_SIZE - page_off;
-				if(chunk > data_len) chunk = data_len;
-
-				memcpy(&page_buf[page_off], p, chunk);
-				page_off += chunk;
-				p += chunk;
-				data_len -= chunk;
-
-				if(page_off == FLASH_PAGE_SIZE)
-				{
-					flash_program_page(off + written - page_off, page_buf);
-					page_off = 0;
-				}
+				obk_ack(type, OBK_STATUS_ERROR);
+				return;
 			}
 		}
 		else
 		{
-			memcpy((void*)(off + written), p, data_len);
+			memcpy((void*)(off + (len - remaining)), cmd_buf + 1, data_len);
 		}
 
-		written += frame_len - 1;
-		remaining -= frame_len - 1;
-
+		remaining -= data_len;
 		obk_ack(type, OBK_STATUS_SUCCESS);
-	}
-
-	if(page_off && type == OBK_CMD_FLASH_DOWNLOAD)
-	{
-		memset(&page_buf[page_off], 0xFF, FLASH_PAGE_SIZE - page_off);
-		flash_program_page(off + written - page_off, page_buf);
 	}
 }
 
@@ -602,11 +584,6 @@ static void handle_obk_frame(void)
 			uint32_t off = load_le32(cmd_buf);
 			uint32_t len = load_le32(cmd_buf + 4);
 			if(!flash_write_valid(off, len)) { obk_ack(type, OBK_STATUS_ADDR_ERROR); return; }
-			if(!flash_erase_range(off, len))
-			{
-				obk_ack(type, OBK_STATUS_ERROR);
-				return;
-			}
 			obk_ack(type, OBK_STATUS_SUCCESS);
 			packet_receive_handle(type, off, len);
 			break;
