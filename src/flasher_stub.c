@@ -396,18 +396,23 @@ static int flash_erase_checked(uint32_t off, uint32_t len)
 	return flash_erase_range(off, len) && flash_blank(off, len);
 }
 
+static int flash_program_checked(uint32_t off, const uint8_t* page)
+{
+	if(buffer_is_erased(page, FLASH_PAGE_SIZE)) return 1;
+	flash_program_page(off, page);
+	uint32_t words[FLASH_PAGE_SIZE / 4];
+	stub_flash_read(words, off, sizeof(words));
+	for(uint32_t i = 0; i < FLASH_PAGE_SIZE; ++i)
+		if(((const uint8_t*)words)[i] != page[i]) return 0;
+	return 1;
+}
+
 static int flash_writer_flush(flash_writer_t* flash)
 {
 	if(!flash->page_len) return 1;
-	if(buffer_is_erased(flash->page, flash->page_len))
-	{
-		flash->page_len = 0U;
-		return 1;
-	}
 	memset(&flash->page[flash->page_len], 0xFF, FLASH_PAGE_SIZE - flash->page_len);
-	flash_program_page(flash->page_start, flash->page);
 	flash->page_len = 0U;
-	return 1;
+	return flash_program_checked(flash->page_start, flash->page);
 }
 
 static int flash_writer_put_buffer(void* ctx, const uint8_t* buffer, uint32_t len)
