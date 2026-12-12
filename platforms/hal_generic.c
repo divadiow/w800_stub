@@ -333,6 +333,10 @@ int read_otp(void)
 	}
 
 	if(otp_block_size * otp_block_count > BUF_SIZE) return 0;
+#if PLATFORM_W800
+	// W800 has no implementation of the mode entry and exit commands.
+	if(otp_mode || flash_id == 0x1720c2 || flash_id == 0x1820c2) return 0;
+#endif
 
 	if(flash_id == 0x16701c || flash_id == 0x15701c || flash_id == 0x16301c)
 	{
