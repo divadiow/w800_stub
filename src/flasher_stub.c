@@ -55,13 +55,6 @@ static void obk_data_reply(uint8_t type, const uint8_t* data, uint16_t len, uint
 	uart_putc(sum);
 }
 
-static uint32_t crc32_calc(uint32_t addr, uint32_t len)
-{
-	uint32_t crc = 0xFFFFFFFFU;
-	if(crc32_memory(addr, len, &crc)) return crc;
-	return 0;
-}
-
 static void obk_send_flash_crc32(uint8_t type, uint32_t off, uint32_t len)
 {
 	if(!range_does_not_wrap(off, len) || !flash_size ||
@@ -70,7 +63,12 @@ static void obk_send_flash_crc32(uint8_t type, uint32_t off, uint32_t len)
 		obk_ack(type, OBK_STATUS_ADDR_ERROR);
 		return;
 	}
-	uint32_t crc = crc32_calc(FLASH_BASE + off, len);
+	uint32_t crc;
+	if(!crc32_memory(FLASH_BASE + off, len, &crc))
+	{
+		obk_ack(type, OBK_STATUS_ERROR);
+		return;
+	}
 	uint8_t payload[4];
 	payload[0] = (uint8_t)(crc & 0xFFU);
 	payload[1] = (uint8_t)((crc >> 8) & 0xFFU);
