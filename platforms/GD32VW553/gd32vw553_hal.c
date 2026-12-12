@@ -193,12 +193,13 @@ void flash_init(void)
 	}
 }
 
-void flash_program_page(uint32_t off, const uint8_t* data)
+int flash_program_page(uint32_t off, const uint8_t* data)
 {
 	gd32_fmc_unlock();
 	gd32_fmc_clear_operation_flags();
 
-	if(gd32_fmc_wait_ready())
+	int ok = gd32_fmc_wait_ready();
+	if(ok)
 	{
 		GD32_FMC_CTL |= GD32_FMC_PG;
 		volatile uint32_t* dst = (volatile uint32_t*)(uintptr_t)(FLASH_BASE + off);
@@ -213,10 +214,12 @@ void flash_program_page(uint32_t off, const uint8_t* data)
 			dst[i] = word;
 		}
 
+		ok = gd32_fmc_wait_ready();
 		GD32_FMC_CTL &= ~GD32_FMC_PG;
 	}
 
 	gd32_fmc_lock();
+	return ok;
 }
 
 int flash_erase_range(uint32_t src, uint32_t len)

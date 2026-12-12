@@ -183,7 +183,7 @@ void flash_init(void)
 	cache_enable();
 }
 
-void flash_program_page(uint32_t off, const uint8_t* data)
+int flash_program_page(uint32_t off, const uint8_t* data)
 {
 	uint8_t packet[4 + FLASH_PAGE_SIZE] = { FLASH_PROGRAM, off >> 16, off >> 8, off };
 	memcpy(packet + 4, data, FLASH_PAGE_SIZE);
@@ -192,6 +192,7 @@ void flash_program_page(uint32_t off, const uint8_t* data)
 	spi_write(packet, sizeof(packet));
 	flash_wait_ready();
 	cache_enable();
+	return 1;
 }
 
 int flash_erase_range(uint32_t off, uint32_t len)

@@ -201,10 +201,11 @@ void flash_init(void)
 	memcpy(&flash_id, hal_spic_adaptor.flash_id, 3);
 }
 
-void flash_program_page(uint32_t off, const uint8_t* data)
+int flash_program_page(uint32_t off, const uint8_t* data)
 {
 	hal_flash_stubs.hal_flash_page_program(&hal_spic_adaptor, FLASH_PAGE_SIZE, off, (uint8_t*)data);
 	dcache_invalidate_by_addr((void*)(FLASH_BASE + off), FLASH_PAGE_SIZE);
+	return 1;
 }
 
 int flash_erase_range(uint32_t src, uint32_t len)

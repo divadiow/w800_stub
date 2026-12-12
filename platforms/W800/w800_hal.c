@@ -125,10 +125,10 @@ int8_t uart_getc_timeout(uint8_t* out, uint32_t loops)
 	return 0;
 }
 
-void flash_program_page(uint32_t off, const uint8_t* data)
+int flash_program_page(uint32_t off, const uint8_t* data)
 {
 	if(off < FLASH_WRITE_MIN_OFFSET || off % FLASH_PAGE_SIZE ||
-		!range_is_within(off, FLASH_PAGE_SIZE, 0, flash_size)) return;
+		!range_is_within(off, FLASH_PAGE_SIZE, 0, flash_size)) return 0;
 	const alias_u32* words = (const alias_u32*)(const void*)data;
 	for(uint32_t i = 0U; i < FLASH_PAGE_SIZE / 4U; i++)
 	{
@@ -138,6 +138,7 @@ void flash_program_page(uint32_t off, const uint8_t* data)
 	REG32(W800_FLASH_CMD_ADDR) = 0x80FF9002U;
 	REG32(W800_FLASH_ADDR_REG) = off & 0x01FFFFFFU;
 	REG32(W800_FLASH_CMD_START) = W800_FLASH_CMD_START_BIT;
+	return 1;
 }
 
 int flash_erase_range(uint32_t off, uint32_t len)

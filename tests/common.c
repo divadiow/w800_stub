@@ -35,11 +35,12 @@ int flash_erase_range(uint32_t off, uint32_t len)
 	return fail_erase != 1; // 2 models a silent ROM failure.
 }
 int flash_erase_chip(void) { return flash_erase_range(BASE, SIZE - BASE); }
-void flash_program_page(uint32_t off, const uint8_t* p)
+int flash_program_page(uint32_t off, const uint8_t* p)
 {
 	assert(off >= BASE && off + 256 <= SIZE && !(off % 256));
-	if(++pages == fail_program) return;
+	if(++pages == fail_program) return 1; // Simulate a silent failure.
 	for(unsigned i = 0; i < 256; ++i) flash[off+i] &= p[i];
+	return 1;
 }
 static void command(uint8_t type, uint32_t off, uint32_t len)
 {

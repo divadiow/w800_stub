@@ -160,10 +160,11 @@ static void flash_write(uint32_t addr, const void* src, uint32_t len)
 	}
 }
 
-void flash_program_page(uint32_t off, const uint8_t* data)
+int flash_program_page(uint32_t off, const uint8_t* data)
 {
 	flash_write(off, data, FLASH_PAGE_SIZE);
 	spi_flash_flush_cache();
+	return 1;
 }
 
 int flash_erase_range(uint32_t src, uint32_t len)

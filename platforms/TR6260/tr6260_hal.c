@@ -163,12 +163,12 @@ void nds32_dcache_invalidate(void)
 	__nds32__dsb();
 }
 
-void flash_program_page(uint32_t off, const uint8_t* data)
+int flash_program_page(uint32_t off, const uint8_t* data)
 {
 	flash_write_enable();
 
-	if(!spi_bus_ready(SOC_SPI0_BASE)) return;
-	if(spi_fifo_reset(SOC_SPI0_BASE)) return;
+	if(!spi_bus_ready(SOC_SPI0_BASE)) return 0;
+	if(spi_fifo_reset(SOC_SPI0_BASE)) return 0;
 
 	if(spi_mode == SPI_MODE_QUAD)
 	{
@@ -193,6 +193,7 @@ void flash_program_page(uint32_t off, const uint8_t* data)
 
 	flash_wait_busy();
 	nds32_dcache_invalidate();
+	return 1;
 }
 
 int flash_erase_range(uint32_t src, uint32_t len)

@@ -196,10 +196,11 @@ int FLASH_WriteStream(uint32_t address, uint32_t len, const uint8_t* data)
 	return 1;
 }
 
-void flash_program_page(uint32_t off, const uint8_t* data)
+int flash_program_page(uint32_t off, const uint8_t* data)
 {
 	FLASH_WriteStream(off, FLASH_PAGE_SIZE, data);
 	Cache_Flush();
+	return 1;
 }
 
 int flash_erase_range(uint32_t src, uint32_t len)

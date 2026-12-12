@@ -175,7 +175,7 @@ void uart_putc(uint8_t b);
 
 int8_t uart_getc_timeout(uint8_t* out, uint32_t loops);
 
-void flash_program_page(uint32_t off, const uint8_t* data);
+int flash_program_page(uint32_t off, const uint8_t* data);
 
 int flash_erase_range(uint32_t off, uint32_t len);
 

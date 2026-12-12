@@ -158,7 +158,7 @@ static void flash_unprotect(void)
 	}
 }
 
-void flash_program_page(uint32_t off, const uint8_t* data)
+int flash_program_page(uint32_t off, const uint8_t* data)
 {
 #define FLASH_WRITE_SIZE 128
 	uint8_t cmd[4 + FLASH_WRITE_SIZE];
@@ -204,6 +204,7 @@ void flash_program_page(uint32_t off, const uint8_t* data)
 		cur += 32;
 	}
 	__asm volatile ("isb");
+	return 1;
 }
 
 int flash_erase_range(uint32_t src, uint32_t len)

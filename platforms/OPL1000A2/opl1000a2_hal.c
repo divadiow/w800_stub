@@ -32,9 +32,10 @@ void flash_init(void)
 	flash_id = ((flashId[2] & 0xFF) << 16) | ((flashId[1] & 0xFF) << 8) | (flashId[0] & 0xFF);
 }
 
-void flash_program_page(uint32_t off, const uint8_t* data)
+int flash_program_page(uint32_t off, const uint8_t* data)
 {
 	Hal_Flash_AddrProgram_Internal(0, off, 0, FLASH_PAGE_SIZE, (uint8_t*)data);
+	return 1;
 }
 
 int flash_erase_range(uint32_t src, uint32_t len)

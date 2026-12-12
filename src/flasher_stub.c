@@ -399,7 +399,7 @@ static int flash_erase_checked(uint32_t off, uint32_t len)
 static int flash_program_checked(uint32_t off, const uint8_t* page)
 {
 	if(buffer_is_erased(page, FLASH_PAGE_SIZE)) return 1;
-	flash_program_page(off, page);
+	if(!flash_program_page(off, page)) return 0;
 	uint32_t words[FLASH_PAGE_SIZE / 4];
 	stub_flash_read(words, off, sizeof(words));
 	for(uint32_t i = 0; i < FLASH_PAGE_SIZE; ++i)

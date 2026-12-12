@@ -152,11 +152,12 @@ void flash_init(void)
 	FLASH_RxCmd(flash_init_para.FLASH_cmd_rd_id, 3, (uint8_t*)&flash_id);
 }
 
-void flash_program_page(uint32_t off, const uint8_t* data)
+int flash_program_page(uint32_t off, const uint8_t* data)
 {
 	FLASH_TxData(off, FLASH_PAGE_SIZE, (uint8_t*)data);
 	DCache_Invalidate(FLASH_BASE + off, FLASH_PAGE_SIZE);
 	WATCHDOG_REFRESH();
+	return 1;
 }
 
 int flash_erase_range(uint32_t src, uint32_t len)
