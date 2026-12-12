@@ -1,0 +1,65 @@
+"""Check the images produced by build_all.sh, including the compiled command tables."""
+from pathlib import Path
+from struct import unpack_from
+from zlib import crc32
+import gzip
+
+ROOT = Path(__file__).resolve().parents[1]
+SHA256 = {"ECR6600", "GD32VW553", "MT7697", "OPL1000A2",
+          "RTL8710B", "RTL8710C", "RTL8720E", "RTL8721DA"}
+
+
+def commands(target, minimal):
+    codes = [0, 1, 2, 3, 4, 5]
+    if target == "ECR6600":
+        codes.append(6)
+    codes.append(7)
+    if target in SHA256:
+        codes.append(9)
+    codes.extend([0x20, 0x21, 0x22, 0x8F])
+    if target != "GD32VW553":
+        codes.append(0x90)
+    codes.extend([0x91, 0x92])
+    if not minimal and target in {"RTL8720E", "RTL8721DA"}:
+        codes.extend([0x93, 0x94])
+    if target in {"RTL8710C", "W800"}:
+        codes.append(0x95)
+    if not minimal and target not in {"LN8825", "RTL8720D", "TR6260"}:
+        codes.extend([0x96, 0x97])
+    codes.append(0x98)
+    if target != "W800":
+        codes.append(0x99)
+    if target not in {"GD32VW553", "OPL1000A2"}:
+        codes.append(0x9A)
+    codes.extend([0x9F, 0xFF])
+    return bytes(codes)
+
+
+def check_image(path, target, minimal):
+    image = gzip.decompress(path.read_bytes())
+    assert len(image) % 4 == 0, path
+    assert image.count(commands(target, minimal)) == 1, path
+    if target == "W800":
+        magic, _, base, size, header, _, crc = unpack_from("<7I", image)
+        assert magic == 0xA0FFFF9F and base == header == 0x20004000, path
+        assert size == len(image) - 64, path
+        assert crc32(image[64:]) ^ 0xFFFFFFFF == crc, path
+        assert crc32(image[:60]) ^ 0xFFFFFFFF == unpack_from("<I", image, 60)[0], path
+    if target == "TR6260":
+        magic, header_crc, _, size, offset, base, crc = unpack_from(">7I", image)
+        assert magic == 0x02262018 and offset == 64 and base == 0x1C000, path
+        assert size == len(image) - offset, path
+        assert crc32(image[:4] + bytes(4) + image[8:offset]) == header_crc, path
+        assert crc32(image[offset:]) == crc, path
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise SystemExit("Run with Python assertions enabled")
+    targets = sorted(p.parent.name for p in (ROOT / "platforms").glob("*/Makefile"))
+    assert targets
+    for name in targets:
+        for variant in ("", "minimal"):
+            file = ROOT / "build" / "all" / variant / (name + "_Stub.bin")
+            check_image(file, name, bool(variant))
+    print(f"Validated {2 * len(targets)} packaged stub images")
