@@ -350,7 +350,7 @@ int OTP_LogicalMap_Read(uint8_t* pbuf, uint32_t addr, uint32_t len)
 
 	while(OTP_Addr < LOGICAL_MAP_SECTION_LEN)
 	{
-		OTP_Read32(OTP_Addr, &OTPData);
+		if(OTP_Read32(OTP_Addr, &OTPData)) return -1;
 
 		if(OTPData == 0xFFFFFFFF)
 		{
@@ -387,7 +387,7 @@ int OTP_LogicalMap_Read(uint8_t* pbuf, uint32_t addr, uint32_t len)
 				{
 					while(plen-- > 0)
 					{
-						OTP_Read8(OTP_Addr++, &data);
+						if(OTP_Read8(OTP_Addr++, &data)) return -1;
 
 						if((offset >= addr) && (offset < addr + len))
 						{
@@ -414,7 +414,7 @@ int OTP_LogicalMap_Read(uint8_t* pbuf, uint32_t addr, uint32_t len)
 
 int read_efuse(void)
 {
-	OTP_LogicalMap_Read((uint8_t*)&cmd_buf, 0, 0x400);
+	if(OTP_LogicalMap_Read(cmd_buf, 0, 0x400)) return -1;
 	return 0x400;
 }
 

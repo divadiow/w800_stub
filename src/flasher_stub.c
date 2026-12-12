@@ -871,6 +871,7 @@ static void handle_obk_frame(void)
 		case OBK_CMD_READ_EFUSE:
 		{
 			int len = read_efuse();
+			if(len < 0) { obk_ack(type, OBK_STATUS_ERROR); return; }
 			if(!len)
 			{
 				obk_ack(type, OBK_STATUS_NOT_SUPPORTED);
