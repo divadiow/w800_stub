@@ -205,7 +205,7 @@ void flash_init(void)
 void flash_program_page(uint32_t off, const uint8_t* data)
 {
 	hal_flash_stubs.hal_flash_page_program(&hal_spic_adaptor, FLASH_PAGE_SIZE, off, (uint8_t*)data);
-	dcache_invalidate_by_addr((void*)off, FLASH_PAGE_SIZE);
+	dcache_invalidate_by_addr((void*)(FLASH_BASE + off), FLASH_PAGE_SIZE);
 }
 
 int flash_erase_range(uint32_t src, uint32_t len)
@@ -232,7 +232,7 @@ int flash_erase_range(uint32_t src, uint32_t len)
 		}
 	}
 
-	dcache_invalidate_by_addr((void*)src, len);
+	dcache_invalidate_by_addr((void*)(FLASH_BASE + src), len);
 
 	return 1;
 }
@@ -240,6 +240,7 @@ int flash_erase_range(uint32_t src, uint32_t len)
 int flash_erase_chip()
 {
 	hal_flash_stubs.hal_flash_chip_erase(&hal_spic_adaptor);
+	dcache_invalidate_by_addr((void*)FLASH_BASE, flash_size);
 	return 1;
 }
 
