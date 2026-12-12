@@ -21,7 +21,8 @@ static uint8_t obk_crc8_sum(const uint8_t* data, uint32_t len)
 uint32_t flash_size_from_jedec(uint32_t id)
 {
 	uint8_t density = (uint8_t)((id >> 16) & 0xFFU);
-	if(density > 0x30U && density < 0x3CU) density -= 0x30;
+	// Alternate density codes 0x33..0x3a correspond to exponents 0x13..0x1a.
+	if(density >= 0x33U && density <= 0x3AU) density -= 0x20U;
 	if(density < 0x13U || density > 0x1CU)
 	{
 		return 0U;
