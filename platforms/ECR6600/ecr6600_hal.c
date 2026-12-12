@@ -32,47 +32,52 @@ fail:
 	return -1;
 }
 
-static void flash_write_enable(void)
+static int flash_write_enable(void)
 {
-	while(1)
+	for(unsigned retry = 0; retry < 1000; ++retry)
 	{
-		spi_cmd_none(SPIFLASH_CMD_WREN);
-		if(spi_read_cmd(SPIFLASH_CMD_RDSR_1, 1) & SPIFLASH_STATUS_WEL) break;
+		if(spi_cmd_none(SPIFLASH_CMD_WREN)) return 0;
+		uint32_t sr = spi_read_cmd(SPIFLASH_CMD_RDSR_1, 1);
+		if(sr == UINT32_MAX) return 0;
+		if(sr & SPIFLASH_STATUS_WEL) return 1;
 	}
+	return 0;
 }
 
-static uint8_t flash_status(void)
+static int flash_wait_busy(void)
 {
-	return (uint8_t)spi_read_cmd(SPIFLASH_CMD_RDSR_1, 1);
+	// Chip erase can take many seconds. Bound the number of SPI transactions.
+	for(uint32_t polls = 0; polls < 64000000U; ++polls)
+	{
+		uint32_t sr = spi_read_cmd(SPIFLASH_CMD_RDSR_1, 1);
+		if(sr == UINT32_MAX) return 0;
+		if(!(sr & SPIFLASH_STATUS_WIP)) return 1;
+	}
+	return 0;
 }
 
-static void flash_wait_busy(void)
+static int flash_write_status(uint32_t cmd, uint32_t value, int len)
 {
-	while(flash_status() & SPIFLASH_STATUS_WIP);
-}
-
-static void flash_write_status(uint32_t cmd, uint32_t value, int len)
-{
+	if(!flash_write_enable()) return 0;
 	unsigned int enc = READ_REG32(SOC_PD_APB_ENCRYPT_EN);
 	WRITE_REG32(SOC_PD_APB_ENCRYPT_EN, APB_WRIT_NOT_ENCRYPT);
-	flash_write_enable();
 	WRITE_REG32(SOC_SPI0_BASE + 0x20, SPI_TRANSCTRL_CMD_EN | SPI_TRANSCTRL_TRAMODE_WO | SPI_TRANSCTRL_WCNT(len - 1));
 	WRITE_REG32(SOC_SPI0_BASE + 0x24, cmd);
 	WRITE_REG32(SOC_SPI0_BASE + 0x2c, value);
-	flash_wait_busy();
+	int ok = flash_wait_busy();
 	WRITE_REG32(SOC_PD_APB_ENCRYPT_EN, enc);
+	return ok;
 }
 
 static int flash_erase_cmd(uint32_t addr, uint8_t cmd)
 {
-	flash_write_enable();
+	if(!flash_write_enable()) return -1;
 	if(!spi_bus_ready(SOC_SPI0_BASE)) return -1;
 	if(spi_fifo_reset(SOC_SPI0_BASE)) return -2;
 	WRITE_REG32(SOC_SPI0_BASE + 0x28, addr);
 	WRITE_REG32(SOC_SPI0_BASE + 0x20, SPI_TRANSCTRL_CMD_EN | SPI_TRANSCTRL_ADDR_EN | SPI_TRANSCTRL_TRAMODE_NONE);
 	WRITE_REG32(SOC_SPI0_BASE + 0x24, cmd);
-	flash_wait_busy();
-	return 0;
+	return flash_wait_busy() ? 0 : -1;
 }
 
 static int spi_otp_read_region(uint32_t cmd, uint32_t addr, uint32_t len, uint8_t* pdata)
@@ -180,7 +185,7 @@ void nds32_dcache_invalidate(void)
 
 int flash_program_page(uint32_t off, const uint8_t* data)
 {
-	flash_write_enable();
+	if(!flash_write_enable()) return 0;
 
 	if(!spi_bus_ready(SOC_SPI0_BASE)) return 0;
 	if(spi_fifo_reset(SOC_SPI0_BASE)) return 0;
@@ -202,12 +207,14 @@ int flash_program_page(uint32_t off, const uint8_t* data)
 
 	for(uint32_t i = 0; i < words; i++)
 	{
-		while(READ_REG32(SOC_SPI0_BASE + 0x34) & SPI_STATUS_TXFULL);
+		uint32_t timeout = 1000000U;
+		while(READ_REG32(SOC_SPI0_BASE + 0x34) & SPI_STATUS_TXFULL)
+			if(!--timeout) return 0;
 		WRITE_REG32(SOC_SPI0_BASE + 0x28, off + i * 4);
 		WRITE_REG32(SOC_SPI0_BASE + 0x2c, ((uint32_t*)data)[i]);
 	}
 
-	flash_wait_busy();
+	if(!flash_wait_busy()) return 0;
 	nds32_dcache_invalidate();
 	return 1;
 }
@@ -243,9 +250,9 @@ int flash_erase_range(uint32_t src, uint32_t len)
 
 int flash_erase_chip()
 {
-	flash_write_enable();
+	if(!flash_write_enable()) return 0;
 	if(spi_cmd_none(SPIFLASH_CMD_CE) != 0) return 0;
-	flash_wait_busy();
+	if(!flash_wait_busy()) return 0;
 	nds32_dcache_invalidate();
 	return 1;
 }
