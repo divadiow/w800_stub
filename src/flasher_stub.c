@@ -375,6 +375,27 @@ static int xmodem_rx_finish(xmodem_rx_stream_t* stream)
 	return xmodem_rx_next_packet(stream, true);
 }
 
+// Some ROM erase APIs provide no completion status. Check flash itself before ACK.
+static int flash_blank(uint32_t off, uint32_t len)
+{
+	uint32_t words[FLASH_PAGE_SIZE / 4];
+	while(len)
+	{
+		uint32_t chunk = MIN(sizeof(words), len);
+		stub_flash_read(words, off, chunk);
+		if(!buffer_is_erased((const uint8_t*)words, chunk)) return 0;
+		WATCHDOG_REFRESH();
+		off += chunk;
+		len -= chunk;
+	}
+	return 1;
+}
+
+static int flash_erase_checked(uint32_t off, uint32_t len)
+{
+	return flash_erase_range(off, len) && flash_blank(off, len);
+}
+
 static int flash_writer_flush(flash_writer_t* flash)
 {
 	if(!flash->page_len) return 1;
@@ -401,7 +422,7 @@ static int flash_writer_put_buffer(void* ctx, const uint8_t* buffer, uint32_t le
 			flash->page_start = flash->off + flash->written;
 			if((flash->page_start & (FLASH_SECTOR_SIZE - 1U)) == 0U)
 			{
-				if(!flash_erase_range(flash->page_start, FLASH_SECTOR_SIZE)) return 0;
+				if(!flash_erase_checked(flash->page_start, FLASH_SECTOR_SIZE)) return 0;
 			}
 		}
 
@@ -675,7 +696,7 @@ static void handle_obk_frame(void)
 			uint32_t off = load_le32(cmd_buf);
 			uint32_t len = load_le32(cmd_buf + 4);
 			if(!flash_write_valid(off, len) || len % FLASH_SECTOR_SIZE) { obk_ack(type, OBK_STATUS_ADDR_ERROR); return; }
-			if(!flash_erase_range(off, len))
+			if(!flash_erase_checked(off, len))
 			{
 				obk_ack(type, OBK_STATUS_ERROR);
 				return;
@@ -752,7 +773,13 @@ static void handle_obk_frame(void)
 				obk_ack(type, OBK_STATUS_ERROR);
 				return;
 			}
-			if(!flash_erase_chip())
+			uint32_t start = 0;
+#if PLATFORM_RDA5981
+			start = FLASH_SECTOR_SIZE; // Partition table restored and verified by HAL.
+#elif defined(FLASH_WRITE_MIN_OFFSET)
+			start = FLASH_WRITE_MIN_OFFSET;
+#endif
+			if(start >= flash_size || !flash_erase_chip() || !flash_blank(start, flash_size - start))
 			{
 				obk_ack(type, OBK_STATUS_ERROR);
 				return;
