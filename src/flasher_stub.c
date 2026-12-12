@@ -282,7 +282,7 @@ static int xmodem_send_compressed_memory(uint32_t addr, uint32_t len, uint8_t le
 	return xmodem_tx_finish(&stream);
 }
 
-static int xmodem_rx_next_packet(xmodem_rx_stream_t* stream)
+static int xmodem_rx_next_packet(xmodem_rx_stream_t* stream, bool finishing)
 {
 	uint8_t marker;
 	if(stream->pending_ack)
@@ -290,7 +290,7 @@ static int xmodem_rx_next_packet(xmodem_rx_stream_t* stream)
 		uart_putc(ACK);
 		stream->pending_ack = 0U;
 	}
-	for(;;)
+	for(unsigned retry = 0; retry < XMODEM_MAX_RETRIES; ++retry)
 	{
 		if(!stream->started)
 		{
@@ -306,6 +306,11 @@ static int xmodem_rx_next_packet(xmodem_rx_stream_t* stream)
 		else if(!uart_getc_timeout(&marker, XMODEM_WAIT_LOOPS))
 		{
 			goto fail;
+		}
+		if(finishing && marker == EOT)
+		{
+			uart_putc(ACK);
+			return 1;
 		}
 		if(marker == CAN || marker == EOT) goto fail;
 		if(marker != SOH && marker != STX)
@@ -331,12 +336,12 @@ static int xmodem_rx_next_packet(xmodem_rx_stream_t* stream)
 			uart_putc(NAK);
 			continue;
 		}
-		if(block_no == (uint8_t)(stream->expected_block - 1U))
+		if(stream->data_len && block_no == (uint8_t)(stream->expected_block - 1U))
 		{
 			uart_putc(ACK);
 			continue;
 		}
-		if(block_no != stream->expected_block) goto fail;
+		if(finishing || block_no != stream->expected_block) goto fail;
 		stream->expected_block++;
 		stream->data_pos = 0U;
 		stream->data_len = block_size;
@@ -355,7 +360,7 @@ static uint32_t xmodem_rx_get_buffer(void* ctx, uint8_t* buffer, uint32_t capaci
 {
 	xmodem_rx_stream_t* stream = (xmodem_rx_stream_t*)ctx;
 	if(stream->failed) return 0;
-	if(stream->data_pos == stream->data_len && !xmodem_rx_next_packet(stream)) return 0;
+	if(stream->data_pos == stream->data_len && !xmodem_rx_next_packet(stream, false)) return 0;
 	uint32_t chunk = stream->data_len - stream->data_pos;
 	if(chunk > capacity) chunk = capacity;
 	memcpy(buffer, &xmodem_packet[stream->data_pos], chunk);
@@ -365,22 +370,9 @@ static uint32_t xmodem_rx_get_buffer(void* ctx, uint8_t* buffer, uint32_t capaci
 
 static int xmodem_rx_finish(xmodem_rx_stream_t* stream)
 {
-	uint8_t marker;
 	if(stream->failed) return 0;
-	stream->data_pos = stream->data_len;
-	if(stream->pending_ack)
-	{
-		uart_putc(ACK);
-		stream->pending_ack = 0U;
-	}
-	if(uart_getc_timeout(&marker, XMODEM_WAIT_LOOPS) && marker == EOT)
-	{
-		uart_putc(ACK);
-		return 1;
-	}
-	uart_putc(CAN);
-	uart_putc(CAN);
-	return 0;
+	// A lost ACK can cause a retransmission of the last block before EOT.
+	return xmodem_rx_next_packet(stream, true);
 }
 
 static int inflate_flash_flush(inflate_flash_t* flash)
