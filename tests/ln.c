@@ -18,6 +18,7 @@ static uint32_t* lookup(uint32_t addr){
 }
 #define REG32(a) (*lookup(a))
 #include "ln882x_flash_hal.h"
+static bool flash_fault;
 static int writes,programs;
 static uint8_t sr1,sr2,device_state;
 static uint32_t jedec;

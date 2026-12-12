@@ -1,15 +1,29 @@
 #include "../hal_generic.h"
 #include "ln882x_flash_hal.h"
 
+// A controller timeout invalidates the session. Do not issue further commands
+// until the driver is initialised again.
+static bool flash_fault;
+
+static bool wait_bits(volatile uint32_t* reg, uint32_t mask, uint32_t expected)
+{
+	if(flash_fault) return false;
+	for(uint32_t polls = 0; polls < 1000000U; ++polls)
+		if((*reg & mask) == expected) return true;
+	flash_fault = true;
+	return false;
+}
+
 static void cache_disable(void)
 {
-	while(LN_CACHE_CONTROL & LN_CACHE_FILLING) {}
+	if(!wait_bits(&LN_CACHE_CONTROL, LN_CACHE_FILLING, 0)) return;
 	LN_CACHE_CONTROL &= ~1u;
 	LN_SSI_ENABLE = 0;
 }
 
 static void cache_enable(void)
 {
+	if(flash_fault) return;
 	LN_SSI_ENABLE = 0;
 #if PLATFORM_LN882H
 	LN_SSI_DIVIDER = 2;
@@ -31,13 +45,13 @@ static void cache_enable(void)
 	LN_CACHE_FLUSH_ALL |= 1;
 	LN_CACHE_FLUSH |= 1;
 	LN_FLASH_MAP |= 1;
-	while(LN_CACHE_FLUSH & 1) {}
+	if(!wait_bits(&LN_CACHE_FLUSH, 1, 0)) return;
 }
 
 static void spi_end(void)
 {
-	while((LN_SSI_STATUS & LN_SSI_TX_EMPTY) == 0) {}
-	while(LN_SSI_STATUS & LN_SSI_BUSY) {}
+	if(!wait_bits(&LN_SSI_STATUS, LN_SSI_TX_EMPTY, LN_SSI_TX_EMPTY)) return;
+	if(!wait_bits(&LN_SSI_STATUS, LN_SSI_BUSY, 0)) return;
 	LN_SSI_ENABLE = 0;
 #if PLATFORM_LN882H
 	LN_SSI_DIVIDER = 4;
@@ -46,6 +60,7 @@ static void spi_end(void)
 
 static void spi_read(const uint8_t* command, uint32_t command_len, uint8_t* data, uint32_t len)
 {
+	if(flash_fault) return;
 #if PLATFORM_LN882H
 	LN_SSI_DIVIDER = 16;
 #endif
@@ -62,10 +77,10 @@ static void spi_read(const uint8_t* command, uint32_t command_len, uint8_t* data
 	// Queue the command before selecting flash on LN8825.
 	LN_SSI_SELECT = 1;
 #endif
-	while((LN_SSI_STATUS & LN_SSI_TX_EMPTY) == 0) {}
+	if(!wait_bits(&LN_SSI_STATUS, LN_SSI_TX_EMPTY, LN_SSI_TX_EMPTY)) return;
 	while(len--)
 	{
-		while((LN_SSI_STATUS & LN_SSI_RX_READY) == 0) {}
+		if(!wait_bits(&LN_SSI_STATUS, LN_SSI_RX_READY, LN_SSI_RX_READY)) return;
 		*data++ = (uint8_t)LN_SSI_DATA;
 	}
 	spi_end();
@@ -73,6 +88,7 @@ static void spi_read(const uint8_t* command, uint32_t command_len, uint8_t* data
 
 static void spi_write(const uint8_t* data, uint32_t len)
 {
+	if(flash_fault) return;
 #if PLATFORM_LN882H
 	LN_SSI_DIVIDER = 16;
 #endif
@@ -82,7 +98,7 @@ static void spi_write(const uint8_t* data, uint32_t len)
 	LN_SSI_SELECT = 1;
 	while(len--)
 	{
-		while((LN_SSI_STATUS & LN_SSI_TX_ROOM) == 0) {}
+		if(!wait_bits(&LN_SSI_STATUS, LN_SSI_TX_ROOM, LN_SSI_TX_ROOM)) return;
 		LN_SSI_DATA = *data++;
 	}
 	spi_end();
@@ -95,20 +111,22 @@ static void spi_command(uint8_t opcode)
 
 static uint8_t flash_status(uint8_t opcode)
 {
-	uint8_t value;
+	uint8_t value = 0;
 	spi_read(&opcode, 1, &value, 1);
 	return value;
 }
 
 static void flash_wait_ready(void)
 {
-	while(flash_status(FLASH_STATUS1) & FLASH_STATUS_BUSY) {}
+	for(uint32_t polls = 0; !flash_fault && polls < 64000000U; ++polls)
+		if(!(flash_status(FLASH_STATUS1) & FLASH_STATUS_BUSY)) return;
+	flash_fault = true;
 }
 
 static uint32_t flash_read_id(void)
 {
 	const uint8_t opcode = FLASH_JEDEC;
-	uint8_t id[3];
+	uint8_t id[3] = {0};
 	spi_read(&opcode, 1, id, sizeof(id));
 	return ((uint32_t)id[0] << 16) | ((uint32_t)id[1] << 8) | id[2];
 }
@@ -143,7 +161,7 @@ static void flash_prepare_th25q16hb(void)
 	spi_command(0xaa);
 	spi_write(enter, sizeof(enter));
 
-	uint8_t state;
+	uint8_t state = 0;
 	spi_read(query, sizeof(query), &state, 1);
 	if((state & 0x7f) != 0x7c)
 	{
@@ -187,12 +205,14 @@ void flash_init(void)
 #else
 	LN_SSI_DIVIDER = 4;
 #endif
+	flash_fault = false;
 	uint32_t id = flash_read_id();
 	write_prepared = false;
 	// The mapped CRC and compressed read paths use quad mode.
 	flash_enable_quad(false);
 	flash_id = (id >> 16) | (id & 0xff00u) | ((id & 0xffu) << 16);
 	cache_enable();
+	if(flash_fault) flash_id = 0;
 }
 
 int flash_program_page(uint32_t off, const uint8_t* data)
@@ -205,7 +225,7 @@ int flash_program_page(uint32_t off, const uint8_t* data)
 	spi_write(packet, sizeof(packet));
 	flash_wait_ready();
 	cache_enable();
-	return 1;
+	return !flash_fault;
 }
 
 int flash_erase_range(uint32_t off, uint32_t len)
@@ -217,7 +237,7 @@ int flash_erase_range(uint32_t off, uint32_t len)
 	flash_prepare_write();
 	// Retain sector erases up to the first block boundary, then use aligned blocks.
 	uint32_t first_block = FLASH_BLOCK32_SIZE - (off % FLASH_BLOCK32_SIZE);
-	while(len)
+	while(len && !flash_fault)
 	{
 		bool block = first_block == 0 && len >= FLASH_BLOCK32_SIZE;
 		uint32_t step = block ? FLASH_BLOCK32_SIZE : FLASH_SECTOR_SIZE;
@@ -231,7 +251,7 @@ int flash_erase_range(uint32_t off, uint32_t len)
 		if(first_block) first_block -= step;
 	}
 	cache_enable();
-	return 1;
+	return !flash_fault;
 }
 
 int flash_erase_chip(void)
@@ -242,7 +262,7 @@ int flash_erase_chip(void)
 	spi_command(FLASH_ERASE_CHIP);
 	flash_wait_ready();
 	cache_enable();
-	return 1;
+	return !flash_fault;
 }
 
 uint32_t hal_read_otp(uint32_t otp_block_size, uint32_t otp_block_count, uint32_t otp_interval, uint32_t otp_start_addr, uint32_t otp_mode)
@@ -265,7 +285,7 @@ uint32_t hal_read_otp(uint32_t otp_block_size, uint32_t otp_block_count, uint32_
 		}
 	}
 	cache_enable();
-	return out_offset;
+	return flash_fault ? UINT32_MAX : out_offset;
 }
 
 void hal_spi_cmd(uint8_t cmd)
@@ -291,5 +311,5 @@ int stub_flash_read(void* dest, uint32_t off, size_t len)
 		remain -= slen;
 	}
 	cache_enable();
-	return 1;
+	return !flash_fault;
 }
