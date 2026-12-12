@@ -122,8 +122,9 @@ void flash_init(void)
 int FLASH_WriteStream(uint32_t address, uint32_t len, const uint8_t* data)
 {
 	// Check address: 4byte aligned & page(256bytes) aligned
+	if(!len) return 1;
 	uint32_t page_begin = address & (~0xff);
-	uint32_t page_end = (address + len) & (~0xff);
+	uint32_t page_end = (address + len - 1U) & (~0xff);
 	uint32_t page_cnt = ((page_end - page_begin) >> 8) + 1;
 
 	uint32_t addr_begin = address;
