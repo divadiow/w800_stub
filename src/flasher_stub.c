@@ -420,8 +420,35 @@ static int flash_writer_put_buffer(void* ctx, const uint8_t* buffer, uint32_t le
 	flash_writer_t* flash = (flash_writer_t*)ctx;
 	if(len > flash->expected_len - flash->written) return 0;
 
+	// In a partial final sector, retain bytes after the requested image. Only
+	// this sector needs staging. XMODEM uses at most the first 1024 cmd_buf bytes.
+	uint32_t tail_start = flash->expected_len & ~(FLASH_SECTOR_SIZE - 1U);
 	while(len)
 	{
+		if(flash->written >= tail_start)
+		{
+			uint8_t* sector = cmd_buf + sizeof(cmd_buf) - FLASH_SECTOR_SIZE;
+			uint32_t off = flash->off + tail_start;
+			if(flash->written == tail_start)
+			{
+				// A large legacy frame can reach the scratch area. Its remaining
+				// payload fits in the already-consumed first sector of cmd_buf.
+				if((uintptr_t)buffer >= (uintptr_t)(sector - FLASH_SECTOR_SIZE) &&
+					(uintptr_t)buffer < (uintptr_t)(cmd_buf + sizeof(cmd_buf)))
+				{
+					memcpy(cmd_buf, buffer, len);
+					buffer = cmd_buf;
+				}
+				stub_flash_read(sector, off, FLASH_SECTOR_SIZE);
+			}
+			memcpy(sector + (flash->written - tail_start), buffer, len);
+			flash->written += len;
+			if(flash->written < flash->expected_len) return 1;
+			if(!flash_erase_checked(off, FLASH_SECTOR_SIZE)) return 0;
+			for(uint32_t i = 0; i < FLASH_SECTOR_SIZE; i += FLASH_PAGE_SIZE)
+				if(!flash_program_checked(off + i, sector + i)) return 0;
+			return 1;
+		}
 		if(!flash->page_len)
 		{
 			flash->page_start = flash->off + flash->written;
