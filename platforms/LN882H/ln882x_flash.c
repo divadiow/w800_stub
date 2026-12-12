@@ -113,16 +113,17 @@ static uint32_t flash_read_id(void)
 	return ((uint32_t)id[0] << 16) | ((uint32_t)id[1] << 8) | id[2];
 }
 
-static void flash_enable_quad(void)
+static void flash_enable_quad(bool writing)
 {
 	uint8_t sr1 = flash_status(FLASH_STATUS1);
 	uint8_t sr2 = flash_status(FLASH_STATUS2);
 	const uint8_t status[] =
 	{
 		FLASH_WRITE_STATUS,
-		sr1 & FLASH_STATUS1_UNPROTECTED,
-		(sr2 & ~FLASH_STATUS2_CMP) | FLASH_STATUS2_QE
+		writing ? (sr1 & FLASH_STATUS1_UNPROTECTED) : sr1,
+		(writing ? (sr2 & ~FLASH_STATUS2_CMP) : sr2) | FLASH_STATUS2_QE
 	};
+	if(status[1] == sr1 && status[2] == sr2) return;
 #if PLATFORM_LN882H
 	spi_command(FLASH_VOLATILE_WREN);
 #else
@@ -159,6 +160,16 @@ static void flash_prepare_th25q16hb(void)
 	spi_command(0x88);
 }
 
+static bool write_prepared;
+
+static void flash_prepare_write(void)
+{
+	if(write_prepared) return;
+	if(flash_id == 0x1560ebu) flash_prepare_th25q16hb();
+	flash_enable_quad(true);
+	write_prepared = true;
+}
+
 void flash_init(void)
 {
 #if PLATFORM_LN8825
@@ -177,8 +188,9 @@ void flash_init(void)
 	LN_SSI_DIVIDER = 4;
 #endif
 	uint32_t id = flash_read_id();
-	if(id == 0xeb6015u) flash_prepare_th25q16hb();
-	flash_enable_quad();
+	write_prepared = false;
+	// The mapped CRC and compressed read paths use quad mode.
+	flash_enable_quad(false);
 	flash_id = (id >> 16) | (id & 0xff00u) | ((id & 0xffu) << 16);
 	cache_enable();
 }
@@ -188,6 +200,7 @@ int flash_program_page(uint32_t off, const uint8_t* data)
 	uint8_t packet[4 + FLASH_PAGE_SIZE] = { FLASH_PROGRAM, off >> 16, off >> 8, off };
 	memcpy(packet + 4, data, FLASH_PAGE_SIZE);
 	cache_disable();
+	flash_prepare_write();
 	spi_command(FLASH_WREN);
 	spi_write(packet, sizeof(packet));
 	flash_wait_ready();
@@ -201,6 +214,7 @@ int flash_erase_range(uint32_t off, uint32_t len)
 		return 0;
 
 	cache_disable();
+	flash_prepare_write();
 	// Retain sector erases up to the first block boundary, then use aligned blocks.
 	uint32_t first_block = FLASH_BLOCK32_SIZE - (off % FLASH_BLOCK32_SIZE);
 	while(len)
@@ -223,6 +237,7 @@ int flash_erase_range(uint32_t off, uint32_t len)
 int flash_erase_chip(void)
 {
 	cache_disable();
+	flash_prepare_write();
 	spi_command(FLASH_WREN);
 	spi_command(FLASH_ERASE_CHIP);
 	flash_wait_ready();

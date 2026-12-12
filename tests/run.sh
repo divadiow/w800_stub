@@ -51,3 +51,10 @@ for n in (1,127,128,129,255,256,257,512,1023,1024,4095,4096,4097,8193,
 PYTHON
 "${cc[@]}" "${common[@]}" -DNO_MINIZ_COMPRESSION -DNO_MINIZ_DECOMPRESSION -o "$t/minimal"
 "$t/minimal"
+
+ln=platforms/LN882H
+sed -n '/^static void spi_command(/,/^int flash_program_page(/{ /^int flash_program_page(/!p; }' "$ln/ln882x_flash.c" >"$t/ln.inc"
+for h in 0 1; do
+    "${cc[@]}" -DPLATFORM_LN882H="$h" -DPLATFORM_LN8825="$((1-h))" -I"$ln" tests/ln.c -o "$t/ln"
+    "$t/ln"
+done
