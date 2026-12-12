@@ -67,13 +67,17 @@ int read_efuse(void)
 	for(uint8_t i = 0; i < 8; ++i)
 	{
 		EFUSE_REG(LN882H_EFUSE_RD_TRIG) = 1;
-		while(EFUSE_REG(LN882H_EFUSE_STATUS) & 1) {}
+		uint32_t timeout = 1000000U;
+		while(EFUSE_REG(LN882H_EFUSE_STATUS) & 1)
+			if(!--timeout) return -1;
 		buf[i] = EFUSE_REG(LN882H_EFUSE_SHADOW + i * 4);
 	}
 	for(uint8_t i = 8; i < 16; ++i)
 	{
 		EFUSE_REG(LN882H_EFUSE_RD_TRIG) = 1;
-		while(EFUSE_REG(LN882H_EFUSE_STATUS) & 1) {}
+		uint32_t timeout = 1000000U;
+		while(EFUSE_REG(LN882H_EFUSE_STATUS) & 1)
+			if(!--timeout) return -1;
 		buf[i] = EFUSE_REG(LN882H_EFUSE_CORRECT + (i - 8) * 4);
 	}
 	return 64;

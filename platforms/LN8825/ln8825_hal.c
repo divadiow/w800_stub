@@ -80,13 +80,17 @@ int read_efuse(void)
 	for(uint8_t i = 0; i < 8; ++i)
 	{
 		LN8825_EFUSE_REG(LN8825_EFUSE_READ_CTRL) = LN8825_EFUSE_READ_ENABLE;
-		while(LN8825_EFUSE_REG(LN8825_EFUSE_STATUS) & LN8825_EFUSE_BUSY);
+		uint32_t timeout = 1000000U;
+		while(LN8825_EFUSE_REG(LN8825_EFUSE_STATUS) & LN8825_EFUSE_BUSY)
+			if(!--timeout) return -1;
 		buf[i] = LN8825_EFUSE_REG(LN8825_EFUSE_SHADOW + i * 4);
 	}
 	for(uint8_t i = 8; i < 16; ++i)
 	{
 		LN8825_EFUSE_REG(LN8825_EFUSE_READ_CTRL) = LN8825_EFUSE_READ_ENABLE;
-		while(LN8825_EFUSE_REG(LN8825_EFUSE_STATUS) & LN8825_EFUSE_BUSY);
+		uint32_t timeout = 1000000U;
+		while(LN8825_EFUSE_REG(LN8825_EFUSE_STATUS) & LN8825_EFUSE_BUSY)
+			if(!--timeout) return -1;
 		buf[i] = LN8825_EFUSE_REG(LN8825_EFUSE_CORRECT + (i - 8) * 4);
 	}
 	return 64;
