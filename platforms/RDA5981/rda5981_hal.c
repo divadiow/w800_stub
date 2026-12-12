@@ -276,54 +276,20 @@ int crc32_memory(uint32_t addr, uint32_t len, uint32_t* result)
 		}
 	}
 
-	if(tail)
+	uint32_t tail_words = tail >> 2;
+	if(tail) memcpy(buf[cur], src, tail);
+	if(dma_active) dma_wait();
+	if(tail_words)
 	{
-		uint32_t tail_words = tail >> 2;
-		uint32_t tail_bytes = tail & 3;
-
-		memcpy(buf[cur], src, tail);
-
-		if(dma_active) dma_wait();
-
-		if(tail_words)
-		{
-			rda_crc_start((uint32_t)buf[cur], tail_words);
-			dma_active = true;
-		}
-		else
-		{
-			dma_active = false;
-		}
-
-		if(tail_bytes)
-		{
-			uint32_t crc;
-
-			if(dma_active)
-			{
-				dma_wait();
-				crc = RDA_DMACFG->crc_out_val;
-			}
-			else
-			{
-				crc = 0xFFFFFFFFU;
-			}
-
-			uint8_t* p = (uint8_t*)buf[cur] + (tail_words << 2);
-			for(uint32_t i = 0; i < tail_bytes; ++i) crc = crc32_update_wire(crc, p[i]);
-			if(result) *result = crc ^ 0xFFFFFFFFU;
-		}
-		else
-		{
-			dma_wait();
-			if(result) *result = RDA_DMACFG->crc_out_val ^ 0xFFFFFFFFU;
-		}
-	}
-	else
-	{
+		rda_crc_start((uint32_t)buf[cur], tail_words);
 		dma_wait();
-		if(result) *result = RDA_DMACFG->crc_out_val ^ 0xFFFFFFFFU;
 	}
+
+	// A byte-only tail still continues the CRC of all completed chunks.
+	uint32_t crc = (dma_active || tail_words) ? RDA_DMACFG->crc_out_val : 0xFFFFFFFFU;
+	uint8_t* p = (uint8_t*)buf[cur];
+	for(uint32_t i = tail_words << 2; i < tail; ++i) crc = crc32_update_wire(crc, p[i]);
+	if(result) *result = crc ^ 0xFFFFFFFFU;
 	return 1;
 }
 
