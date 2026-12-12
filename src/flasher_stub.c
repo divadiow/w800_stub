@@ -30,6 +30,11 @@ uint32_t flash_size_from_jedec(uint32_t id)
 	return 1UL << density;
 }
 
+static int flash_write_valid(uint32_t off, uint32_t len)
+{
+	return !(off % FLASH_SECTOR_SIZE) && range_is_within(off, len, 0, flash_size);
+}
+
 static void obk_ack(uint8_t type, uint8_t status)
 {
 	uint8_t a[6];
@@ -689,7 +694,7 @@ static void handle_obk_frame(void)
 			if(data_len != 8U) { obk_ack(type, OBK_STATUS_LEN_ERROR); return; }
 			uint32_t off = load_le32(cmd_buf);
 			uint32_t len = load_le32(cmd_buf + 4);
-			if(off + len > flash_size) { obk_ack(type, OBK_STATUS_ADDR_ERROR); return; }
+			if(!flash_write_valid(off, len)) { obk_ack(type, OBK_STATUS_ADDR_ERROR); return; }
 			if(!flash_erase_range(off, len))
 			{
 				obk_ack(type, OBK_STATUS_ERROR);
@@ -704,7 +709,7 @@ static void handle_obk_frame(void)
 			if(data_len != 8U) { obk_ack(type, OBK_STATUS_LEN_ERROR); return; }
 			uint32_t off = load_le32(cmd_buf);
 			uint32_t len = load_le32(cmd_buf + 4);
-			if(off + len > flash_size) { obk_ack(type, OBK_STATUS_ADDR_ERROR); return; }
+			if(!range_is_within(off, len, 0, flash_size)) { obk_ack(type, OBK_STATUS_ADDR_ERROR); return; }
 			uint32_t tempLen = 0;
 			do
 			{
@@ -760,7 +765,7 @@ static void handle_obk_frame(void)
 			if(data_len != 8U) { obk_ack(type, OBK_STATUS_LEN_ERROR); return; }
 			uint32_t off = load_le32(cmd_buf);
 			uint32_t len = load_le32(cmd_buf + 4);
-			if(off + len > flash_size) { obk_ack(type, OBK_STATUS_ADDR_ERROR); return; }
+			if(!range_is_within(off, len, 0, flash_size)) { obk_ack(type, OBK_STATUS_ADDR_ERROR); return; }
 			if(!sha256_memory_hardware(FLASH_BASE + off, len))
 			{
 				obk_ack(type, OBK_STATUS_NOT_SUPPORTED);
@@ -785,7 +790,7 @@ static void handle_obk_frame(void)
 			if(data_len < 8U) { obk_ack(type, OBK_STATUS_LEN_ERROR); return; }
 			uint32_t off = load_le32(cmd_buf);
 			uint32_t len = load_le32(cmd_buf + 4);
-			if(off + len > flash_size) { obk_ack(type, OBK_STATUS_ADDR_ERROR); return; }
+			if(!flash_write_valid(off, len) || len % FLASH_SECTOR_SIZE) { obk_ack(type, OBK_STATUS_ADDR_ERROR); return; }
 			if(!flash_erase_range(off, len))
 			{
 				obk_ack(type, OBK_STATUS_ERROR);
@@ -799,7 +804,7 @@ static void handle_obk_frame(void)
 			if(data_len < 8U) { obk_ack(type, OBK_STATUS_LEN_ERROR); return; }
 			uint32_t off = load_le32(cmd_buf);
 			uint32_t len = load_le32(cmd_buf + 4);
-			if(off + len > flash_size) { obk_ack(type, OBK_STATUS_ADDR_ERROR); return; }
+			if(!flash_write_valid(off, len)) { obk_ack(type, OBK_STATUS_ADDR_ERROR); return; }
 			obk_ack(type, OBK_STATUS_SUCCESS);
 			xmodem_receive_flash(off, len);
 			break;
@@ -809,7 +814,7 @@ static void handle_obk_frame(void)
 			if(data_len < 8U) { obk_ack(type, OBK_STATUS_LEN_ERROR); return; }
 			uint32_t off = load_le32(cmd_buf);
 			uint32_t len = load_le32(cmd_buf + 4);
-			if(off + len > flash_size) { obk_ack(type, OBK_STATUS_ADDR_ERROR); return; }
+			if(!range_is_within(off, len, 0, flash_size)) { obk_ack(type, OBK_STATUS_ADDR_ERROR); return; }
 			obk_ack(type, OBK_STATUS_SUCCESS);
 			xmodem_send_memory(off, len, false);
 			break;
@@ -820,7 +825,7 @@ static void handle_obk_frame(void)
 			if(data_len < 8U) { obk_ack(type, OBK_STATUS_LEN_ERROR); return; }
 			uint32_t off = load_le32(cmd_buf);
 			uint32_t len = load_le32(cmd_buf + 4);
-			if(off + len > flash_size) { obk_ack(type, OBK_STATUS_ADDR_ERROR); return; }
+			if(!range_is_within(off, len, 0, flash_size)) { obk_ack(type, OBK_STATUS_ADDR_ERROR); return; }
 			uint8_t level = data_len >= 9U ? cmd_buf[8] : 5U;
 			obk_ack(type, OBK_STATUS_SUCCESS);
 #ifdef PLATFORM_NO_XIP
@@ -839,7 +844,7 @@ static void handle_obk_frame(void)
 			if(data_len < 8U) { obk_ack(type, OBK_STATUS_LEN_ERROR); return; }
 			uint32_t off = load_le32(cmd_buf);
 			uint32_t len = load_le32(cmd_buf + 4);
-			if(off + len > flash_size) { obk_ack(type, OBK_STATUS_ADDR_ERROR); return; }
+			if(!flash_write_valid(off, len)) { obk_ack(type, OBK_STATUS_ADDR_ERROR); return; }
 			obk_ack(type, OBK_STATUS_SUCCESS);
 			xmodem_receive_compressed_flash(off, len);
 #else

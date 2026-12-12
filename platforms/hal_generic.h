@@ -215,7 +215,7 @@ void boot_from_flash();
 
 static inline uint32_t load_le32(const uint8_t* p)
 {
-	return p[0] | (p[1] << 8) | (p[2] << 16) | (p[3] << 24);
+	return p[0] | (p[1] << 8) | (p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
 static inline uint16_t load_le16(const uint8_t* p)
