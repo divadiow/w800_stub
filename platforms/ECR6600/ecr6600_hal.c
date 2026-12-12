@@ -103,7 +103,9 @@ static int spi_otp_read_region(uint32_t cmd, uint32_t addr, uint32_t len, uint8_
 
 	for(uint32_t i = 0; i < words; i++)
 	{
-		while(READ_REG32(SOC_SPI0_BASE + 0x34) & SPI_STATUS_RXENPTY);
+		uint32_t timeout = 1000000U;
+		while(READ_REG32(SOC_SPI0_BASE + 0x34) & SPI_STATUS_RXENPTY)
+			if(!--timeout) return -1;
 
 		dst[i] = READ_REG32(SOC_SPI0_BASE + 0x2c);
 	}
@@ -418,10 +420,8 @@ uint32_t hal_read_otp(uint32_t otp_block_size, uint32_t otp_block_count, uint32_
 		while(remain > 0)
 		{
 			uint32_t len = remain > 256 ? 256 : remain;
-			if(otp_mode)
-				spi_otp_read_region(0xEB, addr, len, cmd_buf + out_offset);
-			else
-				spi_otp_read_region(SPIFLASH_CMD_OTP_RD, addr, len, cmd_buf + out_offset);
+			if(spi_otp_read_region(otp_mode ? 0xEB : SPIFLASH_CMD_OTP_RD,
+				addr, len, cmd_buf + out_offset)) return UINT32_MAX;
 			addr += len;
 			out_offset += len;
 			remain -= len;
