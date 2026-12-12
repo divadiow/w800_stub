@@ -12,3 +12,6 @@ rda=platforms/RDA5981/rda5981_hal.c
 sed -n '/^#define CRC_CHUNK/p; /^int crc32_memory(/,/^}/p' "$rda" >"$t/rda_extract.inc"
 "${cc[@]}" -fno-pie -no-pie -Wno-int-to-pointer-cast -Wno-pointer-to-int-cast tests/rda.c -o "$t/rda"
 "$t/rda"
+sed -n '/^uint32_t hal_read_otp(/,/^}/p' "$rda" >"$t/rda_otp.inc"
+"${cc[@]}" tests/rda_otp.c -o "$t/rda_otp"
+"$t/rda_otp"

@@ -361,7 +361,7 @@ uint32_t hal_read_otp(uint32_t otp_block_size, uint32_t otp_block_count, uint32_
 			WRITE_REG32(FLASH_CTL_TX_BLOCK_SIZE_REG, len << 8);
 			wait_busy_down();
 			spi_wip_reset();
-			WRITE_REG32(FLASH_CTL_TX_CMD_ADDR_REG, otp_mode ? 0x03 : 0x48 | (addr << 8));
+			WRITE_REG32(FLASH_CTL_TX_CMD_ADDR_REG, (otp_mode ? 0x03 : 0x48) | (addr << 8));
 			wait_busy_down();
 			for(uint32_t i = 0; i < len; i++)
 				(cmd_buf + out_offset)[i] = READ_REG32(FLASH_CTL_RX_FIFO_DATA_REG) & 0xFF;
