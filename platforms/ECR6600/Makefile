@@ -7,7 +7,7 @@ LDFLAGS := -flto -fPIC -nostartfiles -nostdlib -ffreestanding -Wl,--gc-sections 
 SRCS_S = platforms/ECR6600/start.S
 SRCS_C += platforms/ECR6600/ecr6600_hal.c
 
-$(FINAL): prebuild $(BIN)
+$(FINAL): $(BIN)
 	@echo "Producing stub $(FINAL)"
 	@gzip -k $(BIN)
 	@mv $(BIN).gz $(FINAL)

@@ -9,7 +9,7 @@ IMG := $(BUILD_DIR)/$(PLATFORM)_Stub.img
 SRCS_S = platforms/W800/start.S
 SRCS_C += platforms/W800/w800_hal.c
 
-$(FINAL): prebuild $(BIN) platforms/W800/make_w800_image.py
+$(FINAL): $(BIN) platforms/W800/make_w800_image.py
 	@echo "Producing stub $<"
 	@$(PYTHON) platforms/W800/make_w800_image.py $(BIN) $(IMG) $(FINAL)
 

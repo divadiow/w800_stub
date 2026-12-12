@@ -10,7 +10,7 @@ IMG := $(BUILD_DIR)/$(PLATFORM)_Stub.img
 SRCS_S = platforms/ECR6600/start.S
 SRCS_C += platforms/TR6260/tr6260_hal.c
 
-$(FINAL): prebuild $(BIN)
+$(FINAL): $(BIN) platforms/TR6260/generate-tr6260-header.py
 	@echo "Producing stub $<"
 	@$(PYTHON) platforms/TR6260/generate-tr6260-header.py $(BIN) --addr 0x1C000 -o $(IMG)
 	@gzip -k $(IMG)

@@ -42,21 +42,29 @@ OBJS += $(SRCS_C:%.c=$(BUILD_DIR)/%.o)
 all: $(FINAL)
 
 $(BUILD_DIR):
-	@mkdir -p $(dir $@)
+	@mkdir -p $@
+
+# Track configuration changes even when switching variants in a single tree.
+$(BUILD_DIR)/flags: FORCE | $(BUILD_DIR)
+	$(file >$@.tmp,$(CC) $(CFLAGS) $(LDFLAGS) $(SRCS_C) $(SRCS_S))
+	@cmp -s $@.tmp $@ && rm -f $@.tmp || mv -f $@.tmp $@
+
+$(OBJS): $(BUILD_DIR)/flags $(MAKEFILE_LIST) | prebuild
+-include $(OBJS:.o=.d)
 
 $(BUILD_DIR)/%.o : %.c | $(BUILD_DIR)
 	@mkdir -p $(dir $@)
 	@echo "build $<"
-	@$(CC) $(CFLAGS) -c $< -o $@
+	@$(CC) $(CFLAGS) -MMD -MP -c $< -o $@
 
 $(BUILD_DIR)/%.o : %.S | $(BUILD_DIR)
 	@mkdir -p $(dir $@)
 	@echo "build $<"
-	@$(CC) $(CFLAGS) -c $< -o $@
+	@$(CC) $(CFLAGS) -MMD -MP -c $< -o $@
 
-$(ELF): $(OBJS)
+$(ELF): $(OBJS) platforms/$(PLATFORM)/stub.ld
 	@echo "link $@"
-	@$(CC) $(LDFLAGS) $^ -o $@
+	@$(CC) $(LDFLAGS) $(OBJS) -o $@
 	@$(SIZE) $@
 	-@$(OBJDUMP) -d $@ > $(ASM_OUT)
 
@@ -66,4 +74,4 @@ $(BIN): $(ELF)
 clean:
 	rm -rf build
 
-.PHONY: all clean
+.PHONY: all clean FORCE prebuild
