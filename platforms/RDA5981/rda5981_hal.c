@@ -281,13 +281,13 @@ int crc32_memory(uint32_t addr, uint32_t len, uint32_t* result)
 		uint32_t tail_words = tail >> 2;
 		uint32_t tail_bytes = tail & 3;
 
-		memcpy(buf[cur ^ 1], src, tail);
+		memcpy(buf[cur], src, tail);
 
 		if(dma_active) dma_wait();
 
 		if(tail_words)
 		{
-			rda_crc_start((uint32_t)buf[cur ^ 1], tail_words);
+			rda_crc_start((uint32_t)buf[cur], tail_words);
 			dma_active = true;
 		}
 		else
@@ -309,7 +309,7 @@ int crc32_memory(uint32_t addr, uint32_t len, uint32_t* result)
 				crc = 0xFFFFFFFFU;
 			}
 
-			uint8_t* p = (uint8_t*)buf[cur ^ 1] + (tail_words << 2);
+			uint8_t* p = (uint8_t*)buf[cur] + (tail_words << 2);
 			for(uint32_t i = 0; i < tail_bytes; ++i) crc = crc32_update_wire(crc, p[i]);
 			if(result) *result = crc ^ 0xFFFFFFFFU;
 		}
