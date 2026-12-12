@@ -15,3 +15,19 @@ sed -n '/^#define CRC_CHUNK/p; /^int crc32_memory(/,/^}/p' "$rda" >"$t/rda_extra
 sed -n '/^uint32_t hal_read_otp(/,/^}/p' "$rda" >"$t/rda_otp.inc"
 "${cc[@]}" tests/rda_otp.c -o "$t/rda_otp"
 "$t/rda_otp"
+
+miniz=(-DMINIZ_NO_MALLOC -DMINIZ_NO_STDIO -DMINIZ_NO_TIME -DMINIZ_NO_ARCHIVE_APIS
+       -DMINIZ_NO_ZLIB_COMPATIBLE_NAMES src/stub_miniz.c third_party/miniz/miniz_{tdef,tinfl}.c)
+"${cc[@]}" -DPLATFORM_OPL1000A2=1 tests/opl.c "${miniz[@]}" -o "$t/opl"
+python3 - "$t/opl" <<'PYTHON'
+import random, subprocess, sys, zlib
+for data in (random.Random(7).randbytes(1048576), b'\xff' * 1048576):
+    output = subprocess.check_output([sys.argv[1]], input=data)
+    for level in (1, 5):
+        for length in (0, 1, 4096, 16383, 16384, 16385, 32768, len(data)):
+            decoder = zlib.decompressobj(-15)
+            assert decoder.decompress(output) == data[:length] and decoder.eof
+            output = decoder.unused_data
+    assert not output
+print("OPL raw DEFLATE round trips passed")
+PYTHON

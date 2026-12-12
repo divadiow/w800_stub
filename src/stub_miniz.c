@@ -105,16 +105,16 @@ int stub_miniz_deflate_raw(const volatile uint8_t* src, uint32_t len, uint8_t le
 		}
 	}
 
-	if(len == 0U)
+	// The final input can be consumed while compressed output is still queued.
+	for(;;)
 	{
 		size_t input_bytes = 0U;
 		size_t output_bytes = OUT_SIZE;
 		tdefl_status status = tdefl_compress(&deflator, NULL, &input_bytes, out_buf, &output_bytes, TDEFL_FINISH);
 		if(output_bytes && !put_buffer(put_ctx, out_buf, (uint32_t)output_bytes)) return 0;
-		return status == TDEFL_STATUS_DONE;
+		if(status == TDEFL_STATUS_DONE) return 1;
+		if(status != TDEFL_STATUS_OKAY || !output_bytes) return 0;
 	}
-
-	return 0;
 }
 #endif
 #endif
