@@ -193,6 +193,17 @@ int main(void)
 		handle_obk_frame();
 		assert(crc_ok ? tx == 10 && !load_le32(output+4) && !output[8] : tx == 6 && output[4] == OBK_STATUS_ERROR);
 	}
+	command(OBK_CMD_AVAILABLE_CMDS, 0, 0);
+	handle_obk_frame();
+	assert(tx == output[2]+6 && !output[tx-2]);
+	assert(!memchr(output+4, OBK_CMD_RUN, output[2]));
+	assert(memchr(output+4, OBK_CMD_GET_MAC, output[2]));
+	assert(memchr(output+4, OBK_CMD_READ_OTP, output[2]));
+#ifdef NO_MINIZ_DECOMPRESSION
+	assert(!memchr(output+4, OBK_CMD_FLASH_XMODEM_DL_Z, output[2]));
+#else
+	assert(memchr(output+4, OBK_CMD_FLASH_XMODEM_DL_Z, output[2]));
+#endif
 	command(OBK_CMD_RUN, 0, 0);
 	handle_obk_frame();
 	assert(output[4] == OBK_STATUS_NOT_SUPPORTED);

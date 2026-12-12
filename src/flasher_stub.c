@@ -943,10 +943,10 @@ static void handle_obk_frame(void)
 			entry_point();
 			break;
 		}
-#if 0
 		case OBK_CMD_AVAILABLE_CMDS:
 		{
-			uint8_t cmds[] =
+			// Pad the table for loaders that transfer the RAM image in words.
+			static const uint8_t cmds[28] __attribute__((aligned(4))) =
 			{
 				OBK_CMD_SYNC,
 				OBK_CMD_RAM_DOWNLOAD,
@@ -958,7 +958,8 @@ static void handle_obk_frame(void)
 				OBK_CMD_RUN,
 #endif
 				OBK_CMD_BAUD_CHANGE,
-#ifdef PLATFORM_SUPPORTS_SHA256
+#if PLATFORM_ECR6600 || PLATFORM_GD32VW553 || PLATFORM_MT7697 || PLATFORM_OPL1000A2 || \
+	PLATFORM_RTL8710B || PLATFORM_RTL8710C || PLATFORM_RTL8720E || PLATFORM_RTL8721DA
 				OBK_CMD_FLASH_SHA256,
 #endif
 				OBK_CMD_GET_CHIP_PRODUCT,
@@ -974,7 +975,7 @@ static void handle_obk_frame(void)
 				OBK_CMD_KV_GET,
 				OBK_CMD_KV_SET,
 #endif
-#if PLATFORM_SUPPORTS_MAC_READ
+#if PLATFORM_W800 || PLATFORM_RTL8710C
 				OBK_CMD_GET_MAC,
 #endif
 #ifndef NO_MINIZ_COMPRESSION
@@ -984,19 +985,20 @@ static void handle_obk_frame(void)
 				OBK_CMD_FLASH_XMODEM_DL_Z,
 #endif
 				OBK_CMD_RAW_XMODEM_UL,
-#ifdef PLATFORM_SUPPORTS_EFUSE_READ
+#if !PLATFORM_W800
 				OBK_CMD_READ_EFUSE,
 #endif
-#ifdef PLATFORM_SUPPORTS_OTP_READ
+#ifdef PLATFORM_SUPPORTS_OTP
 				OBK_CMD_READ_OTP,
 #endif
 				OBK_CMD_JUMP,
 				OBK_CMD_AVAILABLE_CMDS,
 			};
-			obk_data_reply(type, cmds, sizeof(cmds), OBK_STATUS_SUCCESS);
+			uint16_t count = sizeof(cmds);
+			while(count && !cmds[count - 1]) --count;
+			obk_data_reply(type, cmds, count, OBK_STATUS_SUCCESS);
 			break;
 		}
-#endif
 		default:
 		{
 			obk_ack(type, OBK_STATUS_TYPE_ERROR);
