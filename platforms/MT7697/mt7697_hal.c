@@ -262,6 +262,8 @@ int flash_erase_chip()
 {
 	flash_write_enable();
 	flash_unprotect();
+	// A preceding write-status command consumes write enable.
+	flash_write_enable();
 	uint8_t cmd = 0xC7;
 	sfc_cmd(&cmd, 1, NULL, 0);
 	flash_wait_ready();
