@@ -727,9 +727,13 @@ static void handle_obk_frame(void)
 		}
 		case OBK_CMD_RUN:
 		{
+#ifdef PLATFORM_SUPPORTS_REBOOT
 			obk_ack(type, OBK_STATUS_SUCCESS);
 			delay_loops(300000);
 			boot_from_flash();
+#else
+			obk_ack(type, OBK_STATUS_NOT_SUPPORTED);
+#endif
 			break;
 		}
 		case OBK_CMD_FLASH_ID:
