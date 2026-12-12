@@ -58,3 +58,14 @@ for h in 0 1; do
     "${cc[@]}" -DPLATFORM_LN882H="$h" -DPLATFORM_LN8825="$((1-h))" -I"$ln" tests/ln.c -o "$t/ln"
     "$t/ln"
 done
+
+# Replace the CPU intrinsics and all real SPI bus activity.
+touch "$t/nds32_intrinsic.h"
+for platform in ECR6600 TR6260; do
+    sed -n '/^static int spi_cmd_none(/,/^static int spi_otp_read_region(/{ /^static int spi_otp_read_region(/!p; }
+            /^static int spi_otp_read_region(/,/^}/p; /^int flash_program_page(/,/^}/p;
+            /^int flash_erase_range(/,/^}/p; /^int flash_erase_chip(/,/^}/p;
+            /^uint32_t hal_read_otp(/,/^}/p' "platforms/$platform/${platform,,}_hal.c" >"$t/nds.inc"
+    "${cc[@]}" -DPLATFORM_"$platform"=1 tests/nds.c -o "$t/nds"
+    "$t/nds"
+done
