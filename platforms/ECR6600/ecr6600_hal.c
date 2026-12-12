@@ -69,6 +69,51 @@ static int flash_write_status(uint32_t cmd, uint32_t value, int len)
 	return ok;
 }
 
+// XIP needs quad reads. Preserve existing protection on reads and only
+// unprotect parts that already used a two-byte status write, on explicit erase.
+static int flash_configure(int writing)
+{
+	uint32_t sr1, sr2, value;
+	switch(flash_id)
+	{
+		case 0x16701c:
+		case 0x16301c:
+		case 0x15701c:
+			return 1;
+		case 0x1820c2:
+		case 0x1720c2:
+			// Macronix uses bit 6 of SR1 for QE.
+			sr1 = spi_read_cmd(SPIFLASH_CMD_RDSR_1, 1);
+			if(sr1 == UINT32_MAX) return 0;
+			value = (sr1 & 0xffU) | 0x40U;
+			if(writing) value &= ~0x3cU;
+			return value == (sr1 & 0xffU) || flash_write_status(SPIFLASH_CMD_WRSR, value, 1);
+		case 0x146085:
+		case 0x1440c8:
+		case 0x1540c8:
+		case 0x15400b:
+		case 0x14400b:
+		case 0x1560eb:
+		case 0x156085:
+			sr1 = spi_read_cmd(SPIFLASH_CMD_RDSR_1, 1);
+			sr2 = spi_read_cmd(SPIFLASH_CMD_RDSR_2, 1);
+			if(sr1 == UINT32_MAX || sr2 == UINT32_MAX) return 0;
+			sr1 = (sr1 & 0xffU) | ((sr2 & 0xffU) << 8);
+			value = sr1 | SPIFLASH_STATUS_QE;
+			if(writing) value &= ~SPIFLASH_STATUS_BPX;
+			if(value == sr1) return 1;
+			if(!flash_write_status(SPIFLASH_CMD_WRSR, value, 2)) return 0;
+			if(flash_id != 0x156085) return 1;
+			// Some PUYA revisions require a separate status-2 write.
+			// fall through
+		default:
+			sr2 = spi_read_cmd(SPIFLASH_CMD_RDSR_2, 1);
+			if(sr2 == UINT32_MAX) return 0;
+			return (sr2 & SPIFLASH_STATUS_2_QE) ||
+				flash_write_status(SPIFLASH_CMD_WRSR_2, (sr2 & 0xffU) | SPIFLASH_STATUS_2_QE, 1);
+	}
+}
+
 static int flash_erase_cmd(uint32_t addr, uint8_t cmd)
 {
 	if(!flash_write_enable()) return -1;
@@ -228,6 +273,7 @@ int flash_erase_range(uint32_t src, uint32_t len)
 	if(len == 0)
 		return 0;
 
+	if(!flash_configure(1)) return 0;
 	uint32_t cur = src;
 	uint32_t end = src + len;
 
@@ -252,6 +298,7 @@ int flash_erase_range(uint32_t src, uint32_t len)
 
 int flash_erase_chip()
 {
+	if(!flash_configure(1)) return 0;
 	if(!flash_write_enable()) return 0;
 	if(spi_cmd_none(SPIFLASH_CMD_CE) != 0) return 0;
 	if(!flash_wait_busy()) return 0;
@@ -280,42 +327,13 @@ void flash_init(void)
 
 	flash_id = spi_read_cmd(SPIFLASH_CMD_RDID, 3) & 0xFFFFFF;
 
-	if(flash_id != 0xFFFFFF)
+	if(flash_id == 0xFFFFFF || !flash_configure(0))
 	{
-		switch(flash_id)
-		{
-			case 0x16701c:
-			case 0x16301c:
-			case 0x15701c:
-				break;
-			case 0x146085:
-			case 0x1440c8:
-			case 0x1540c8:
-			case 0x15400b:
-			case 0x14400b:
-				flash_write_status(SPIFLASH_CMD_WRSR, SPIFLASH_STATUS_QE, 2);
-				break;
-			case 0x1560eb:
-				flash_write_status(SPIFLASH_CMD_WRSR, SPIFLASH_STATUS_QE, 2);
-				break;
-			case 0x156085:
-				flash_write_status(SPIFLASH_CMD_WRSR, SPIFLASH_STATUS_QE, 2);
-				flash_write_status(SPIFLASH_CMD_WRSR_2, SPIFLASH_STATUS_2_QE, 1);
-				break;
-			case 0x1820c2:
-			case 0x1720c2:
-				flash_write_status(SPIFLASH_CMD_WRSR, 0x40, 2);
-				break;
-			default:
-				flash_write_status(SPIFLASH_CMD_WRSR_2, SPIFLASH_STATUS_2_QE, 1);
-				break;
-		}
-		spi_mode = SPI_MODE_QUAD;
-	}
-	else
-	{
+		flash_id = 0;
 		spi_mode = SPI_MODE_STANDARD;
+		return;
 	}
+	spi_mode = SPI_MODE_QUAD;
 }
 
 int crc32_memory(uint32_t addr, uint32_t len, uint32_t* result)
