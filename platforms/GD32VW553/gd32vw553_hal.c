@@ -68,10 +68,31 @@ void uart_putc(uint8_t b)
 	while((GD32_USART_STAT(stub_uart) & GD32_USART_STAT_TBE) == 0u);
 }
 
+static bool uart_selected;
+
 int8_t uart_getc_timeout(uint8_t* out, uint32_t loops)
 {
+	static const uint32_t ports[] = { GD32_USART0, GD32_UART1, GD32_UART2 };
 	while(loops--)
 	{
+		if(!uart_selected)
+		{
+			for(unsigned i = 0; i < sizeof(ports)/sizeof(*ports); ++i)
+			{
+				uint32_t port = ports[i];
+				if(GD32_USART_STAT(port) & GD32_USART_STAT_ORERR)
+					GD32_USART_INTC(port) = GD32_USART_INTC_OREC;
+				if((GD32_USART_STAT(port) & GD32_USART_STAT_RBNE) &&
+					(uint8_t)GD32_USART_RDATA(port) == OBK_STUB_MAGIC)
+				{
+					stub_uart = port;
+					uart_selected = true;
+					*out = OBK_STUB_MAGIC;
+					return 1;
+				}
+			}
+			continue;
+		}
 		if(GD32_USART_STAT(stub_uart) & GD32_USART_STAT_ORERR) GD32_USART_INTC(stub_uart) = GD32_USART_INTC_OREC;
 		if(GD32_USART_STAT(stub_uart) & GD32_USART_STAT_RBNE)
 		{
@@ -140,22 +161,10 @@ static void uart_init_gd(uint32_t uart)
 
 void uart_init(void)
 {
-	uint8_t ch;
+	uart_selected = false;
 	uart_init_gd(GD32_USART0);
 	uart_init_gd(GD32_UART1);
 	uart_init_gd(GD32_UART2);
-	for(;;)
-	{
-		stub_uart = GD32_USART0;
-		if(uart_getc_timeout(&ch, 1000u) == 0)
-			break;
-		stub_uart = GD32_UART1;
-		if(uart_getc_timeout(&ch, 1000u) == 0)
-			break;
-		stub_uart = GD32_UART2;
-		if(uart_getc_timeout(&ch, 1000u) == 0)
-			break;
-	}
 }
 
 static int gd32_fmc_wait_ready(void)

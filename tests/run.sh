@@ -31,3 +31,9 @@ for data in (random.Random(7).randbytes(1048576), b'\xff' * 1048576):
     assert not output
 print("OPL raw DEFLATE round trips passed")
 PYTHON
+
+gd=platforms/GD32VW553/gd32vw553_hal.c
+sed -n '/^static bool uart_selected;/p; /^int8_t uart_getc_timeout(/,/^}/p; /^void uart_init(/,/^}/p;
+        /^static int gd32_fmc_wait_ready(/,/^}/p; /^void flash_init(/,/^}/p; /^int flash_erase_chip(/,/^}/p' "$gd" >"$t/gd.inc"
+"${cc[@]}" tests/gd.c -o "$t/gd"
+"$t/gd"
