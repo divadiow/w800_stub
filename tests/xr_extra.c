@@ -118,7 +118,7 @@ static void xr806_rates(void)
 	static const uint32_t xtal[] = {26000000, 40000000, 24000000, 32000000};
 	static const unsigned initial[] = {14, 22, 13, 17};
 	static const unsigned rate[] = {115200, 230400, 460800, 576000, 921600,
-		1000000, 1200000, 1500000, 2000000, 2500000, 3000000};
+		1000000, 1200000, 1500000, 2000000, 2500000, 3000000, 6000000};
 	// V3 SDK presets plus the encoded M=4 case, which the ROM treats as /8.
 	static const struct { uint32_t reg, hz; } dev[] = {
 		{0, 240000000}, {0x100, 192000000}, {0x200, 160000000},

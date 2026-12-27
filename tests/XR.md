@@ -32,7 +32,7 @@ Build 19 could send a successful 32-byte zero digest when the CE signalled compl
 
 ## Offline regression cases
 
-The [CPU tests](rom/xr_smoke.py) boot the six images on the supported pad configurations and exercise every advertised command across normal and supplemental runs. The CE model checks the exact padded input, including 55/56, 63/64/65 and 4096/4097-byte boundaries, and supplies reference digest words from Python hashlib. It also checks timeouts, zero output after completion and recovery within the same boot. It cannot establish physical CE timing or throughput.
+The [CPU tests](rom/xr_smoke.py) boot the six images on the supported pad configurations and exercise every advertised command across normal and supplemental runs. The CE model checks the exact padded input, including 55/56, 63/64/65 and 4096/4097-byte boundaries, and supplies reference digest words from Python hashlib. It also checks timeouts, zero output after completion and recovery within the same boot. The XR806 supplemental boot selects 6 Mbaud with a 192 MHz DEVCLK. Raw and compressed downloads are followed immediately by a hash of the written range. It cannot establish physical CE timing or throughput.
 
 ## What the ROM actually does
 
@@ -64,7 +64,7 @@ The ROM explains why the first transfer can need a pinmux change. It does not es
 
 The [XR806 writer tests](xr_bus.c) count one setup for erase and 16 for page operations per full 4 KiB sector. Build 19 needed 49 setups and 8 KiB of readback for a nonblank sector. The writer now waits for erase completion and verifies each final page once. It reads back programmed pages before reopening SPI and checks skipped all-FF pages for erased contents. Standalone erases still check the entire erased range. The tests inject a lost program, dirty skipped page and read errors on both paths.
 
-For raw XMODEM, record elapsed time from the write command through final ACK, time to the first `C`, and subsequent hash time separately. An earlier XR806 stub issued erases before `C`. This writer starts erasing as data arrives, so measuring only the transfer can count erase time on just one side.
+For raw XMODEM, record elapsed time from the write command through final ACK, time to the first `C`, and subsequent hash time separately. An earlier XR806 stub issued erases before `C`. This writer starts erasing as data arrives. For aligned raw 1 KiB packets, compare the final CRC byte to ACK delay on packets 1, 5, 9 and so on with that of the other packets. Only the first packet in each full sector pays the erase wait. The [public host timer](https://github.com/openshwprojects/BK7231GUIFlashTool/blob/e73f0d02ec8c507c05b66a4525dda022b3bdaf9f/BK7231Flasher/Flashers/ECRBaseFlasher.cs#L505-L545) wraps the send call and stops before hashing.
 
 XR872 and XR809 initialise once. XR806 conservatively reopens SPI for each high-level operation, keeping related commands together. Compare with the one-time setup build on the same board.
 

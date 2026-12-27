@@ -165,7 +165,7 @@ def run(chip, image, rom, package, minimal, xmodem, supplement=False):
     # It also varies one handoff assumption on each supported SOC.
     flash_id = bytes.fromhex('ef4013') if supplement else ID
     fast_clock = supplement and chip == 'XR872'
-    keep_psram = supplement and chip == 'XR806'
+    xr806_supplement = supplement and chip == 'XR806'
     if supplement and chip == 'XR809':
         rom = bytes(65536)
     v1 = chip == 'XR809'
@@ -198,10 +198,11 @@ def run(chip, image, rom, package, minimal, xmodem, supplement=False):
     wr(PACKAGE, package)
     wr(0x4004000C, 3 if v1 else 2)
     wr(0x40040020, 1 << 31)
-    wr(0x40040034, 1 if fast_clock else 9)
+    # XR806 supplemental boot uses 192 MHz DEVCLK for the 6 Mbaud transfer.
+    wr(0x40040034, 0x100 if xr806_supplement else (1 if fast_clock else 9))
     wr(UART + 0x0C, 3)
     wr(MODE, 0x22)  # UART0 PB0/1
-    wr(MAP, 3 if keep_psram else (1 if package & 2 else 0))
+    wr(MAP, 3 if xr806_supplement else (1 if package & 2 else 0))
     inbound, expected = deque(), bytearray()
     offset, length = 0x12FAD, 1153
     span = struct.pack('<II', offset, length)
@@ -216,6 +217,8 @@ def run(chip, image, rom, package, minimal, xmodem, supplement=False):
         expected.extend(wire(op, reply, status))
 
     request(0)
+    if xr806_supplement:
+        request(7, struct.pack('<I', 6000000))
     cmds = [0, 1, 2, 3, 4, 5, 7, 9]
     cmds += [0x20, 0x21, 0x22, 0x8F, 0x90, 0x91, 0x92]
     if not minimal:
@@ -292,6 +295,7 @@ def run(chip, image, rom, package, minimal, xmodem, supplement=False):
             expected.append(6)
         inbound.append(4)
         expected.append(6)
+        request(9, region, engine.expect(raw, None))
         request(0x92, region)
         inbound.extend([0x43, 0x15, 6, 6, 6])
         expected.extend(packets[0] * 2 + packets[1] + bytes([4]))
@@ -317,6 +321,7 @@ def run(chip, image, rom, package, minimal, xmodem, supplement=False):
                     expected.append(6)
             inbound.append(4)
             expected.append(6)
+            request(9, args, engine.expect(pattern, None))
             request(3, struct.pack('<II', target + 32704, 160), wanted[target + 32704:target + 32864])
         # Decode the returned raw DEFLATE stream independently of miniz.
         request(0x96, struct.pack('<II', sector, 300), status=16 if minimal else 0)
@@ -342,7 +347,7 @@ def run(chip, image, rom, package, minimal, xmodem, supplement=False):
         request(5)
         request(3, struct.pack('<II', len(flash)-1, 1), bytes([255]))
     request(0x07, struct.pack('<I', 0xFFFFFFFF), status=1)
-    if not fast_clock:
+    if not (fast_clock or xr806_supplement):
         request(0x07, struct.pack('<I', 1200000), status=1)
     request(0x07, struct.pack('<I', 921600 if fast_clock else 1500000))
     request(0)
@@ -486,13 +491,15 @@ def run(chip, image, rom, package, minimal, xmodem, supplement=False):
     check(flash == wanted and not (wel or busy or pending), 'sector suffix or flash state')
     divisors = bytes([13, 0, 1, 0]) if chip == 'XR806' else bytes([1, 0])
     if chip == 'XR806':
+        if supplement:
+            divisors = bytes([104, 0, 2, 0, 8, 0])  # 115200, 6M, 1.5M
         check(rd(CCM + 0x5C) == 1 << 24, 'expected undivided DEVCLK')
     check(divisor == divisors and rd(UART + 0x0C) == 3 and not rd(UART + 0xA4),
           f'bad UART divisor or latch state {divisor.hex()}')
     check(rd(MODE) & 255 == 0x22, 'UART pins disturbed')
     if package & 2:
         check((rd(MODE + 4) >> 8) & 0xFFFF == 0x3333, 'SiP pinmux')
-        check(v1 or rd(MAP) == (0x429D0002 if keep_psram else 0x429D0000), 'SiP routing')
+        check(v1 or rd(MAP) == (0x429D0002 if xr806_supplement else 0x429D0000), 'SiP routing')
         wp, cs = (14 if v1 and package & 4 else 8), 12
     else:
         check(rd(MODE) >> 16 == 0x2222, 'external pinmux')
