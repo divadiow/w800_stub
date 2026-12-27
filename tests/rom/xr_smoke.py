@@ -274,12 +274,14 @@ def run(chip, image, rom, package, minimal, xmodem, supplement=False):
     request(2, struct.pack('<II', sector, len(change)))
     request(2, bytes(1) + change)
     request(3, struct.pack('<II', sector, 300), wanted[sector:sector + 300])
-    sectors = [sector]
+    erases = deque([(0x20, sector)])
+    pages = 16
     compressed_at = None
     if xmodem:
         # Raw download and independent upload with a NAK on the first block.
         target = 0x1000
-        sectors.append(target)
+        erases.append((0x20, target))
+        pages += 16
         raw = bytes(b ^ 0x51 for b in flash[target:target + 1153])
         wanted[target:target + len(raw)] = raw
         region = struct.pack('<II', target, len(raw))
@@ -301,12 +303,16 @@ def run(chip, image, rom, package, minimal, xmodem, supplement=False):
         expected.extend(packets[0] * 2 + packets[1] + bytes([4]))
         # Exercise a raw DEFLATE stream across the dictionary boundary,
         # including a retransmitted first block and a partial final sector.
-        target = 0x6000
-        pattern = bytes(b ^ 0x6B for b in flash[target:target + 32769])
+        target, nbytes = (0x20000, 65537) if package == 0 else (0x6000, 32769)
+        pattern = bytes(b ^ 0x6B for b in flash[target:target + nbytes])
         args = struct.pack('<II', target, len(pattern))
         request(0x97, args, status=0x10 if minimal else 0)
         if not minimal:
-            sectors.extend(range(target, target + len(pattern), 4096))
+            if nbytes == 65537:
+                erases.extend([(0xd8, target), (0x20, target + 65536)])
+            else:
+                erases.extend((0x20, addr) for addr in range(target, target + nbytes, 4096))
+            pages += 16 * ((nbytes + 4095) // 4096)
             wanted[target:target + len(pattern)] = pattern
             compressor = zlib.compressobj(6, wbits=-15)
             stream = compressor.compress(pattern) + compressor.flush()
@@ -340,9 +346,12 @@ def run(chip, image, rom, package, minimal, xmodem, supplement=False):
         inbound.extend([0x15, 6, 6])
         body = sample[::-1].ljust(128, bytes([255]))
         expected.extend(bytes([1, 1, 254]) + body + bytes([sum(body) & 255, 4]))
-        request(4, struct.pack('<II', 0x10000, 4096))
-        wanted[0x10000:0x11000] = bytes([255]) * 4096
-        request(3, struct.pack('<II', 0xffff, 4), wanted[0xffff:0x10003])
+        # Both builds must issue one block command then a single sector.
+        request(4, struct.pack('<II', 0x30000, 0x11000))
+        erases.extend([(0xd8, 0x30000), (0x20, 0x40000)])
+        wanted[0x30000:0x41000] = bytes([255]) * 0x11000
+        request(3, struct.pack('<II', 0x40fff, 4), wanted[0x40fff:0x41003])
+        request(3, struct.pack('<II', 0x2ffff, 4), wanted[0x2ffff:0x30003])
     if supplement:
         request(5)
         request(3, struct.pack('<II', len(flash)-1, 1), bytes([255]))
@@ -392,12 +401,13 @@ def run(chip, image, rom, package, minimal, xmodem, supplement=False):
             check(supplement and wel and tx == 1 and flash == wanted, 'incorrect state before bulk erase')
             wel, busy = False, True
             flash[:] = bytes([255]) * len(flash)
-        elif op in (2, 0x20):
+        elif op in (2, 0x20, 0xd8):
             check(wel, 'missing write enable')
             wel, busy = False, True
-            if op == 0x20:
-                check((addr in sectors or (xmodem and addr == 0x10000)) and tx == 4, 'wrong sector')
-                flash[addr:addr + 4096] = bytes([255]) * 4096
+            if op != 2:
+                size = 65536 if op == 0xd8 else 4096
+                check(tx == 4 and erases and erases.popleft() == (op, addr), f'wrong erase {op:#x} at {addr:#x}')
+                flash[addr:addr + size] = bytes([255]) * size
             else:
                 check(tx == 260 and addr % 256 == 0, 'invalid page')
                 for i, b in enumerate(spi_tx[4:]):
@@ -481,9 +491,9 @@ def run(chip, image, rom, package, minimal, xmodem, supplement=False):
     check(not inbound and outbound == expected, f'stalled at {cpu.reg_read(UC_ARM_REG_PC):#x}')
     check(cpu.reg_read(UC_ARM_REG_SP) in range(top - 16384, top + 1), 'stack location')
     check(commands[:5] == [5, 5, 5, 5, 0x9F] and
-          commands.count(0x20) == len(sectors) + int(xmodem) and commands.count(2) == 16 * len(sectors)
+          not erases and commands.count(2) == pages
           and commands.count(0xc7) == int(supplement),
-          f'unexpected command sequence {commands}')
+          f'unexpected SPI counts, {len(erases)} pending erases, {commands.count(2)} of {pages} pages')
     if fast_clock:
         check(rd(0x4004045c) == 0x100000c, 'APBS divide by 13')
     if supplement:
@@ -517,7 +527,7 @@ if __name__ == '__main__':
     p.add_argument('chip', choices=('XR809', 'XR806', 'XR872'))
     p.add_argument('image', type=Path)
     p.add_argument('--rom', type=Path)
-    p.add_argument('--xmodem', action='store_true', help='also test raw transfers and a 32769-byte compressed download')
+    p.add_argument('--xmodem', action='store_true', help='also test raw transfers, block erase and compressed downloads')
     p.add_argument('--supplement', action='store_true', help='test synthetic chip erase and alternative handoff')
     p.add_argument('--minimal', action='store_true', help='expect no compression commands')
     args = p.parse_args()

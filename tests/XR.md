@@ -14,7 +14,17 @@ XR806 starts at **115200**, preferring undivided DEVCLK as in the original stub.
 
 After the jump use the custom A5/5A protocol. A host expecting the XR809 stock loader's 55/OK exchange needs a separate path. This repository covers only the stubs.
 
-All three run from SRAM and use SPI0. They support product and JEDEC IDs, CRC32, legacy and raw XMODEM transfers, sector and chip erase, baud changes, and the common memory and capability commands. Full builds also support compressed reads and writes. Flash OTP depends on the JEDEC table. RUN is unadvertised.
+All three run from SRAM and use SPI0. They support product and JEDEC IDs, CRC32, legacy and raw XMODEM transfers, sector, block and chip erase, baud changes, and the common memory and capability commands. Full builds also support compressed reads and writes. Flash OTP depends on the JEDEC table. RUN is unadvertised.
+
+## Block erase
+
+The [shared selector](../platforms/hal_generic.c) uses 64 KiB (D8h) only on a 64 KiB boundary with at least 64 KiB left in the requested range. It requires a complete JEDEC ID with evidence for both D8h and 4 KiB (20h). Other IDs retain the previous sector path. No 32 KiB command is issued. The 24-bit addressing limit still applies.
+
+Sources for the packed IDs include the [XR806 configuration](https://github.com/openshwprojects/OpenXR806/blob/3113bbb32f8378206f52d72406aa123a1368bfec/src/driver/chip/flashchip/flash_chip_cfg.c#L48-L369), [XR809 default and part drivers](https://github.com/XradioTech/XR809SDK/tree/a3ec55fffe1678b9433be96b1f82fd82872cdc85/src/driver/chip/flashchip), [XR872 P25QxxH](https://github.com/XradioTech/xradio-skylark-sdk/blob/16624d54180928ce0cad083345273caee232ece3/src/driver/chip/flashchip/flash_P25QXXH.c), [W25Q40CL](https://www.mouser.com/datasheet/2/949/w25q40cl_e_07282017-1489768.pdf) and [W25Q16JV](https://akizukidenshi.com/goodsaffix/w25q16jv.pdf#page=20). The last part's EF 40 15 is stored as 0x1540EF. Its protection entry in the XR806 SDK alone says nothing about erase speed. Neither a matching density nor the generic SDK row qualifies a part.
+
+Range erase (0x04) waits for each operation and verifies the whole range. Legacy (0x02), raw (0x91) and compressed (0x97) downloads pre-erase each unit when its first data arrives. They use the uncompressed length, never the rounded-up sector end. A partial last sector is staged and its suffix restored. No separate range erase is needed. An interrupted transfer can leave the rest of the current block erased. A compressed packet can cover several blocks before one ACK.
+
+WIP polling determines completion. The block poll ceiling is eight times the sector ceiling. At 40 MHz, 16 million two-byte status reads alone take at least 6.4 s. This is a guard against a stuck device, not a fixed delay or a calibrated timer. The [bus tests](xr_bus.c) exceed the normal sector poll limit, inject a stuck block, check for zero retries, and test mixed ranges, unknown IDs, skipped pages and preservation. The [packaged tests](rom/xr_smoke.py) check the actual opcodes and addresses, including a 65537-byte compressed download on full builds.
 
 ## SHA-256 via the crypto engine
 
@@ -62,9 +72,9 @@ On XR872 the [v2 GPIO header](https://github.com/XradioTech/xradio-skylark-sdk/b
 
 The ROM explains why the first transfer can need a pinmux change. It does not establish that every transaction must reset SPI or rewrite the pads. The v2 transfer routine uses BC = TX + RX, TC = BCC = TX and checks error bits 8–11. The shared driver uses these counts, preloads the header, resets FIFOs, bounds polling, checks write enable, waits for completion and stops on a controller fault. A failed mutation is never retried automatically.
 
-The [XR806 writer tests](xr_bus.c) count one setup for erase and 16 for page operations per full 4 KiB sector. Build 19 needed 49 setups and 8 KiB of readback for a nonblank sector. The writer now waits for erase completion and verifies each final page once. It reads back programmed pages before reopening SPI and checks skipped all-FF pages for erased contents. Standalone erases still check the entire erased range. The tests inject a lost program, dirty skipped page and read errors on both paths.
+The [XR806 writer tests](xr_bus.c) count one setup for erase and 16 for page operations on a standalone 4 KiB write. Build 19 needed 49 setups and 8 KiB of readback for a nonblank sector. The writer now waits for erase completion and verifies each final page once. It reads back programmed pages before reopening SPI and checks skipped all-FF pages for erased contents. Standalone erases still check the entire erased range. The tests inject a lost program, dirty skipped page and read errors on both paths.
 
-For raw XMODEM, record elapsed time from the write command through final ACK, time to the first `C`, and subsequent hash time separately. An earlier XR806 stub issued erases before `C`. This writer starts erasing as data arrives. For aligned raw 1 KiB packets, compare the final CRC byte to ACK delay on packets 1, 5, 9 and so on with that of the other packets. Only the first packet in each full sector pays the erase wait. The [public host timer](https://github.com/openshwprojects/BK7231GUIFlashTool/blob/e73f0d02ec8c507c05b66a4525dda022b3bdaf9f/BK7231Flasher/Flashers/ECRBaseFlasher.cs#L505-L545) wraps the send call and stops before hashing.
+For raw XMODEM, record elapsed time from the write command through final ACK, time to the first `C`, and subsequent hash time separately. An earlier XR806 stub issued erases before `C`. This writer starts erasing as data arrives. For a full 2 MiB EF 40 15 write from zero with 1 KiB raw packets, expect 32 erases. Compare the final CRC byte to ACK delay on packets 1, 65, 129 and so on with that of other packets. The 4 KiB fallback has 512 erases on packets 1, 5, 9 and so on. The [public host timer](https://github.com/openshwprojects/BK7231GUIFlashTool/blob/e73f0d02ec8c507c05b66a4525dda022b3bdaf9f/BK7231Flasher/Flashers/ECRBaseFlasher.cs#L505-L545) wraps the send call and stops before hashing.
 
 XR872 and XR809 initialise once. XR806 conservatively reopens SPI for each high-level operation, keeping related commands together. Compare with the one-time setup build on the same board.
 
@@ -74,6 +84,6 @@ make PLATFORM=XR806 BUILD_DIR=build/keep-open/XR806 CLIFLAGS=-DXR_SPI_KEEP_OPEN 
 
 1. After a cold ROM handoff, record package bits, test map, PB modes and SPI status before and after repeated JEDEC and CRC reads. Compare with an independent backup. Check CS0, clock and the first failing transfer on a logic analyser.
 2. Compare the 32-byte result of command `0x09` with a host SHA-256 of the same known flash range. Include 55, 56, 64 and 4097 bytes and a full-image read. Repeat after a baud change. Check ACK latency, especially during a sector rewrite. Compare the two XR806 builds without changing the flash contents.
-3. Only on backed-up scratch space, compare 257-byte and 32769-byte writes through legacy, raw and compressed paths. Power cycle before independent readback and compare the entire surrounding sectors. Stop if the ID or capacity is inconsistent.
+3. Only on backed-up scratch space, compare 257-byte, 65535-byte, 65536-byte and 65537-byte writes through legacy, raw and compressed paths. Power cycle before independent readback and compare the entire surrounding sectors. Stop if the ID or capacity is inconsistent.
 
 The exact 32 KiB DEFLATE boundary regression is reproduced in [common_stream.py](common_stream.py). Its correction removes a software failure. The cause of the originally reported physical corruption remains open.

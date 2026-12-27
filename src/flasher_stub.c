@@ -410,15 +410,28 @@ static int flash_erase_checked(uint32_t off, uint32_t len)
 	return flash_erase_range(off, len) && flash_blank(off, len);
 }
 
-static int flash_erase_for_write(uint32_t off)
+static int flash_erase_for_write(flash_writer_t* flash, uint32_t off)
 {
+	uint32_t step = FLASH_SECTOR_SIZE;
+#ifdef PLATFORM_JEDEC_BLOCK_ERASE
+	// The writer advances in order. Erase on the first data for a unit
+	// and never erase it again, even across packet or inflate boundaries.
+	if(off < flash->erased_until) return 1;
+	step = flash_erase_step(flash_id, off, flash->expected_len - (off - flash->off));
+#else
+	(void)flash;
+#endif
 #if PLATFORM_XR806
 	// Check the final contents of every page, including skipped FF pages.
 	// Standalone erase commands still verify the entire erased range.
-	return flash_erase_range(off, FLASH_SECTOR_SIZE);
+	if(!flash_erase_range(off, step)) return 0;
 #else
-	return flash_erase_checked(off, FLASH_SECTOR_SIZE);
+	if(!flash_erase_checked(off, step)) return 0;
 #endif
+#ifdef PLATFORM_JEDEC_BLOCK_ERASE
+	flash->erased_until = off + step;
+#endif
+	return 1;
 }
 
 static int flash_program_checked(uint32_t off, const uint8_t* page)
@@ -466,7 +479,7 @@ static int flash_writer_put_buffer(void* ctx, const uint8_t* buffer, uint32_t le
 			memcpy(sector + (flash->written - tail_start), buffer, len);
 			flash->written += len;
 			if(flash->written < flash->expected_len) return 1;
-			if(!flash_erase_for_write(off)) return 0;
+			if(!flash_erase_for_write(flash, off)) return 0;
 			for(uint32_t i = 0; i < FLASH_SECTOR_SIZE; i += FLASH_PAGE_SIZE)
 				if(!flash_program_checked(off + i, sector + i)) return 0;
 			return 1;
@@ -476,7 +489,7 @@ static int flash_writer_put_buffer(void* ctx, const uint8_t* buffer, uint32_t le
 			flash->page_start = flash->off + flash->written;
 			if((flash->page_start & (FLASH_SECTOR_SIZE - 1U)) == 0U)
 			{
-				if(!flash_erase_for_write(flash->page_start)) return 0;
+				if(!flash_erase_for_write(flash, flash->page_start)) return 0;
 			}
 		}
 

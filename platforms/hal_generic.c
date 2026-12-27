@@ -230,6 +230,25 @@ int read_efuse(void)
 	return 0;
 }
 
+#ifdef PLATFORM_JEDEC_BLOCK_ERASE
+// Use the same geometry for explicit ranges and streaming downloads.
+// Match complete RDID values in wire order packed little endian. Only
+// include parts with both 20h and D8h (XR SDK tables and Winbond, tests/XR.md).
+uint32_t flash_erase_step(uint32_t id, uint32_t off, uint32_t remaining)
+{
+	if(remaining < FLASH_BLOCK_SIZE || off % FLASH_BLOCK_SIZE) return FLASH_SECTOR_SIZE;
+	static const uint32_t parts[] = {
+		0x1540ef, 0x1340ef, 0x1560ef, 0x1540c8, 0x15405e, 0x1540e0,
+		0x1525c2, 0x1524c2, 0x154020, 0x164020, 0x174068, 0x164068,
+		0x154068, 0x144068, 0x14301c, 0x15701c, 0x16301c, 0x146085,
+		0x156085, 0x136085, 0x176085, 0x17701c, 0x177020, 0x15400b
+	};
+	for(unsigned i = 0; i < sizeof(parts) / sizeof(*parts); ++i)
+		if(id == parts[i]) return FLASH_BLOCK_SIZE;
+	return FLASH_SECTOR_SIZE;
+}
+#endif
+
 #ifdef PLATFORM_SUPPORTS_OTP
 
 __attribute__((weak))

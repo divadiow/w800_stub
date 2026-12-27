@@ -25,7 +25,7 @@ static uint8_t receive(uint32_t reg);
 static uint32_t regs[16], id = 0x1340ef;
 static uint8_t nor[1 << 19], packet[260], reply[4096];
 static unsigned sent, received, needed, busy, writes, setups, exchanges, fail_read;
-static unsigned array_reads, array_bytes, tx_polls;
+static unsigned array_reads, array_bytes, tx_polls, blocks, sectors;
 static int selected, active, wel, injected;
 enum { RESET = 1, FIFO, NO_TC, NO_RX, NO_TX, NO_WEL, STUCK_BUSY, EXIT_FAIL,
        OVERRUN, UNDERRUN, RX_ERROR, TX_ERROR, LOST_PROGRAM, DIRTY_ERASE };
@@ -73,7 +73,7 @@ static void finish(void)
 			assert(sent == 1 && !needed);
 			wel = injected != NO_WEL;
 			break;
-		case 2: case 0x20: case 0xc7:
+		case 2: case 0x20: case 0xd8: case 0xc7:
 			assert(wel && !needed);
 			++writes;
 			wel = 0;
@@ -84,10 +84,17 @@ static void finish(void)
 				if(injected != LOST_PROGRAM)
 					for(unsigned i = 0; i < 256; i++) nor[a+i] &= packet[4+i];
 			}
-			else if(packet[0] == 0x20)
+			else if(packet[0] == 0x20 || packet[0] == 0xd8)
 			{
-				assert(sent == 4 && a % 4096 == 0 && a <= sizeof(nor)-4096);
-				memset(nor+a, 255, 4096);
+				unsigned size = packet[0] == 0xd8 ? 65536 : 4096;
+				assert(sent == 4 && a % size == 0 && a <= sizeof(nor)-size);
+				if(size == 65536)
+				{
+					++blocks;
+					busy = XR_BUSY_LIMIT + 1;
+				}
+				else ++sectors;
+				memset(nor+a, 255, size);
 				if(injected == DIRTY_ERASE) nor[a+256] = 0;
 			}
 			else { assert(sent == 1); memset(nor, 255, sizeof(nor)); }
@@ -245,6 +252,54 @@ static void test_sector_writer(void)
 }
 #endif
 
+static void test_block_erase(void)
+{
+	// EF 40 15. Keep the backing store small, and check both boundaries.
+	flash_id = 0x1540ef;
+	memset(nor, 0, sizeof(nor));
+	blocks = sectors = 0;
+	assert(flash_erase_checked(0xf000, 0x22000));
+	assert(blocks == 2 && sectors == 2 && !busy && !wel);
+	assert(!nor[0xefff] && !nor[0x31000]);
+	assert(!flash_erase_range(flash_size-4096, 65536));
+	assert(!flash_erase_range(0x10000, 65537));
+	assert(blocks == 2 && sectors == 2);
+
+	// Size alone cannot tell us whether D8 is supported.
+	flash_id = 0x1540aa;
+	assert(flash_erase_range(0, 65536));
+	assert(blocks == 2 && sectors == 18);
+
+	// Write a leading sector, one whole block and a partial sector. Preserve
+	// the suffix, including when the last byte falls just short of a block.
+	flash_id = 0x1540ef;
+	static uint8_t data[0x11001];
+	for(unsigned i = 0; i < sizeof(data); ++i) data[i] = i / 256;
+	const unsigned lengths[] = {0x1000 + 65535, 0x1000 + 65536, sizeof(data)};
+	for(unsigned i = 0; i < 3; ++i)
+	{
+		memset(nor, 0x35, sizeof(nor));
+		blocks = sectors = 0;
+		flash_writer_t w = { .off = 0xf000, .expected_len = lengths[i] };
+		for(unsigned p = 0; p < lengths[i]; p += 1024)
+			assert(flash_writer_put_buffer(&w, data+p, MIN(1024U, lengths[i]-p)));
+		assert(blocks == (i != 0) && sectors == (i == 0 ? 17 : i));
+		assert(!memcmp(nor+w.off, data, lengths[i]) && nor[w.off-1] == 0x35);
+		for(unsigned j = w.off + lengths[i]; j < 0x21001; ++j) assert(nor[j] == 0x35);
+	}
+
+	blocks = sectors = 0;
+	injected = DIRTY_ERASE;
+	memset(data, 255, 65536);
+	flash_writer_t w = { .expected_len = 65536 };
+	assert(!flash_writer_put_buffer(&w, data, 65536));
+	assert(blocks == 1 && !sectors);
+	injected = STUCK_BUSY;
+	assert(!flash_erase_range(0, 131072));
+	assert(!flash_erase_range(0, 65536) && blocks == 2 && !sectors);
+	boot();
+}
+
 int main(int argc, char** argv)
 {
 	(void)argv;
@@ -281,6 +336,7 @@ int main(int argc, char** argv)
 #if PLATFORM_XR806
 	test_sector_writer();
 #endif
+	test_block_erase();
 	CE_GATE = 0x100;
 	CE_FCSR = 0;
 	assert(sha256_memory_hardware(1, 55) < 0);

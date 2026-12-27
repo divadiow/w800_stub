@@ -161,6 +161,9 @@ typedef struct
 	uint32_t off;
 	uint32_t expected_len;
 	uint32_t written;
+#ifdef PLATFORM_JEDEC_BLOCK_ERASE
+	uint32_t erased_until;
+#endif
 	uint32_t page_start;
 	uint32_t page_len;
 	uint8_t page[FLASH_PAGE_SIZE];
@@ -173,6 +176,9 @@ extern uint32_t flash_size;
 extern uint8_t cmd_buf[BUF_SIZE];
 
 uint32_t flash_size_from_jedec(uint32_t id);
+#ifdef PLATFORM_JEDEC_BLOCK_ERASE
+uint32_t flash_erase_step(uint32_t id, uint32_t off, uint32_t remaining);
+#endif
 
 #if PLATFORM_LN8825 || PLATFORM_LN882H || PLATFORM_MT7697 || PLATFORM_W800 || PLATFORM_XR806 || PLATFORM_XR809 || PLATFORM_XR872 || PLATFORM_ECR6600 || PLATFORM_TR6260 || PLATFORM_GD32VW553
 int uart_try_set_baud(uint32_t baud);

@@ -129,10 +129,10 @@ static bool status_read(uint8_t* sr)
 	return command(&op, 1, sr, 1);
 }
 
-static bool wait_ready(void)
+static bool wait_ready(uint32_t limit)
 {
 	unsigned clear = 0;
-	for(uint32_t i = 0; i < XR_BUSY_LIMIT; i++)
+	for(uint32_t i = 0; i < limit; i++)
 	{
 		uint8_t sr;
 		if(!status_read(&sr)) return false;
@@ -151,7 +151,9 @@ static bool mutate(const uint8_t* bytes, uint32_t len)
 	if(!command(&enable, 1, NULL, 0) || !status_read(&sr) || (sr & 3U) != 2U)
 		return false;
 	if(!command(bytes, len, NULL, 0)) return false;
-	return wait_ready();
+	// A D8 erase can take seconds. Extend the poll ceiling only, never
+	// delay a device that is already ready or resend a timed-out command.
+	return wait_ready(bytes[0] == 0xd8 ? 8U * XR_BUSY_LIMIT : XR_BUSY_LIMIT);
 }
 
 void flash_init(void)
@@ -161,7 +163,7 @@ void flash_init(void)
 	flash_id = 0;
 	fault = false;
 	in_special_mode = false;
-	if(!open_bus() || !wait_ready() || !command(&id, 1, raw, 3)) return;
+	if(!open_bus() || !wait_ready(XR_BUSY_LIMIT) || !command(&id, 1, raw, 3)) return;
 	uint32_t code = raw[0] | ((uint32_t)raw[1] << 8) | ((uint32_t)raw[2] << 16);
 	// No 4-byte opcodes. Never alias high addresses onto low sectors.
 	uint32_t size = flash_size_from_jedec(code);
@@ -198,10 +200,11 @@ int flash_erase_range(uint32_t off, uint32_t len)
 	if(!valid(off, len) || off % FLASH_SECTOR_SIZE || len % FLASH_SECTOR_SIZE) return 0;
 	while(len)
 	{
-		uint8_t cmd[] = { 0x20, off >> 16, off >> 8, off };
+		uint32_t step = flash_erase_step(flash_id, off, len);
+		uint8_t cmd[] = { step == FLASH_BLOCK_SIZE ? 0xd8 : 0x20, off >> 16, off >> 8, off };
 		if(!prepare() || !mutate(cmd, sizeof(cmd))) return 0;
-		len -= FLASH_SECTOR_SIZE;
-		off += FLASH_SECTOR_SIZE;
+		len -= step;
+		off += step;
 	}
 	return 1;
 }
