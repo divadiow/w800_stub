@@ -82,13 +82,13 @@ def run(image, rom, absent):
         elif addr == SPIC + 0x60:
             assert commands[-1] == 0x9f and get(SPIC + 4) & 0xfff == 3
             put(addr, 0xffffffff if absent else int.from_bytes(ID, 'little'))
-        elif addr == UART and not get(UART + 12) & 128:
+        elif addr == UART + 0x24:
             put(addr, incoming.popleft())
 
     def write(m, access, addr, n, value, ctx):
         if addr == SPIC + 0x60:
             commands.append(value & 255)
-        elif addr == UART and not get(UART + 12) & 128:
+        elif addr == UART + 0x24:
             assert value & 255 == expected[len(output)], (len(output), value, expected[len(output)])
             output.append(value & 255)
             if output == expected:

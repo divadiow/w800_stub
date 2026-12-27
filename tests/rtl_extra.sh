@@ -25,3 +25,9 @@ for target in RTL8710B RTL8710C RTL8720D RTL8720E RTL8721DA; do
     "$tmp/extra"
     echo "$target UART and flash configuration passed"
 done
+for target in RTL8710C RTL8720E RTL8721DA; do
+    sed -n '/^int sha256_memory_hardware(/,/^}/p' "platforms/$target/${target,,}_hal.c" > "$tmp/rtl_digest.inc"
+    "${cc[@]}" -DPLATFORM_"$target"=1 tests/rtl_digest.c -o "$tmp/digest"
+    "$tmp/digest"
+    echo "$target digest error propagation passed"
+done

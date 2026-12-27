@@ -248,16 +248,16 @@ int flash_erase_chip()
 int sha256_memory_hardware(uint32_t addr, uint32_t len)
 {
 	__attribute__((aligned(8))) uint8_t hash[32] = { 0 };
-	hal_crypto_sha2_256_init();
+	if(hal_crypto_sha2_256_init() < 0) return -1;
 	uint32_t remaining = len;
 	while(remaining > 0)
 	{
 		uint32_t chunk = remaining > 0x10000 ? 0x10000 : remaining;
-		hal_crypto_sha2_256_update((void*)addr, chunk);
+		if(hal_crypto_sha2_256_update((void*)addr, chunk) < 0) return -1;
 		addr += chunk;
 		remaining -= chunk;
 	}
-	hal_crypto_sha2_256_final((uint8_t*)&hash);
+	if(hal_crypto_sha2_256_final((uint8_t*)&hash) < 0) return -1;
 	memcpy(cmd_buf, hash, 32);
 	return 1;
 }

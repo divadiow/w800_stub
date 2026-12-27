@@ -182,18 +182,18 @@ int sha256_memory_hardware(uint32_t addr, uint32_t len)
 {
 	__attribute__((aligned(32))) uint8_t hash[32] = { 0 };
 	hw_sha_context ctx = { 0 };
-	rtl_crypto_sha2_init(SHA2_256, &ctx);
+	if(rtl_crypto_sha2_init(SHA2_256, &ctx) < 0) return -1;
 	uint32_t remaining = len;
 	while(remaining > 0)
 	{
 		uint32_t chunk = remaining > 0x40000 ? 0x40000 : remaining;
 		WATCHDOG_REFRESH();
-		rtl_crypto_sha2_update((uint8_t*)addr, chunk, &ctx);
+		if(rtl_crypto_sha2_update((uint8_t*)addr, chunk, &ctx) < 0) return -1;
 		addr += chunk;
 		remaining -= chunk;
 	}
 
-	rtl_crypto_sha2_final(hash, &ctx);
+	if(rtl_crypto_sha2_final(hash, &ctx) < 0) return -1;
 	memcpy(cmd_buf, hash, 32);
 	return 1;
 }

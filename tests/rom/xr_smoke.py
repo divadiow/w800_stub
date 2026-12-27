@@ -101,6 +101,18 @@ def run(chip, image, rom, package, minimal, xmodem):
     request(0xFF, reply=bytes(cmds))
     request(0x20, reply=product)
     request(0x90, reply=ID + b'\0')
+    # Only synthetic values. Exercise dispatch and the real register offsets
+    # without reading a physical chip or a device-specific data dump.
+    otp = {n << 12: bytes((n * 9 + i) & 255 for i in range(256)) for n in (1, 2, 3)}
+    request(0x9A, reply=b''.join(otp.values()))
+    if chip == 'XR806':
+        values = bytes(range(128))
+        cpu.mem_write(0x40043D00, values)
+        request(0x99, reply=values)
+    else:
+        request(0x99, status=16)
+    request(0x06, status=16)
+    request(4, struct.pack('<II', 1, 4096), status=2)
     request(0x03, span, data[:1024])
     expected.extend(wire(0x03, data[1024:], 0))
     request(0x8F, span, struct.pack('<I', zlib.crc32(data)))
@@ -118,6 +130,27 @@ def run(chip, image, rom, package, minimal, xmodem):
     request(3, struct.pack('<II', sector, 300), wanted[sector:sector + 300])
     sectors = [sector]
     if xmodem:
+        # Raw download and independent upload with a NAK on the first block.
+        target = 0x1000
+        sectors.append(target)
+        raw = bytes(b ^ 0x51 for b in flash[target:target + 1153])
+        wanted[target:target + len(raw)] = raw
+        region = struct.pack('<II', target, len(raw))
+        request(0x91, region)
+        expected.append(0x43)
+        packets = []
+        for i in (0, 1024):
+            part = raw[i:i + 1024].ljust(1024, b'\xff')
+            n = 1 + i // 1024
+            packet = bytes([2, n, n ^ 255]) + part + struct.pack('>H', binascii.crc_hqx(part, 0))
+            packets.append(packet)
+            inbound.extend(packet)
+            expected.append(6)
+        inbound.append(4)
+        expected.append(6)
+        request(0x92, region)
+        inbound.extend([0x43, 0x15, 6, 6, 6])
+        expected.extend(packets[0] * 2 + packets[1] + bytes([4]))
         # Exercise a raw DEFLATE stream across the dictionary boundary,
         # including a retransmitted first block and a partial final sector.
         target = 0x6000
@@ -168,6 +201,9 @@ def run(chip, image, rom, package, minimal, xmodem):
             busy = False
         elif op == 0x9F:
             spi_rx.extend(ID)
+        elif op == 0x48:
+            check(tx == 5 and not spi_tx[4] and rx == 256, 'bad OTP read')
+            spi_rx.extend(otp[addr])
         elif op == 0x0B:
             check(tx == 5 and spi_tx[4] == 0, 'bad fast read header')
             spi_rx.extend(flash[addr:addr + rx])
@@ -261,7 +297,7 @@ if __name__ == '__main__':
     p.add_argument('chip', choices=('XR809', 'XR806', 'XR872'))
     p.add_argument('image', type=Path)
     p.add_argument('--rom', type=Path)
-    p.add_argument('--xmodem', action='store_true', help='also test a 32769-byte compressed download')
+    p.add_argument('--xmodem', action='store_true', help='also test raw transfers and a 32769-byte compressed download')
     p.add_argument('--minimal', action='store_true', help='expect no compression commands')
     args = p.parse_args()
     rom = args.rom.read_bytes() if args.rom else b''
