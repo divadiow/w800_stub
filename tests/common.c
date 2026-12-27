@@ -7,9 +7,9 @@
 #undef main
 
 enum { BASE = 8192, SIZE = 131072 };
-static uint8_t flash[SIZE], expected[SIZE], input[2*SIZE], output[4096], data[65536];
+static uint8_t flash[SIZE], input[2*SIZE], output[2*SIZE];
 static unsigned pos, n, tx, erases, pages;
-static int fail_read, fail_erase, fail_program, crc_ok;
+static int fail_read, fail_erase, fail_program;
 
 void uart_putc(uint8_t c) { assert(tx < sizeof(output)); output[tx++] = c; }
 int8_t uart_getc_timeout(uint8_t* b, uint32_t loops)
@@ -21,11 +21,10 @@ int8_t uart_getc_timeout(uint8_t* b, uint32_t loops)
 void uart_set_baud(uint32_t baud) {}
 void flash_init(void) {}
 uint8_t get_chip_data(void) { return 4; }
-int crc32_memory(uint32_t a, uint32_t l, uint32_t* r) { *r = 0; return crc_ok; }
 int stub_flash_read(void* p, uint32_t off, size_t len)
 {
-	if(fail_read) return 0;
-	assert(off + len <= SIZE);
+	if(fail_read && !--fail_read) return 0;
+	assert(off <= SIZE && len <= SIZE - off);
 	memcpy(p, flash + off, len);
 	return 1;
 }
@@ -44,6 +43,35 @@ int flash_program_page(uint32_t off, const uint8_t* p)
 	for(unsigned i = 0; i < 256; ++i) flash[off+i] &= p[i];
 	return 1;
 }
+#ifdef PLATFORM_NO_XIP
+bool xr_mode_complete(void) { return true; }
+// Drive one command per invocation from the independent Python wire peer.
+int uart_try_set_baud(uint32_t baud) { return 1; }
+#ifdef PLATFORM_SUPPORTS_SHA256
+int sha256_memory_hardware(uint32_t addr, uint32_t len)
+{
+	assert(len <= sizeof(cmd_buf));
+	if(!stub_flash_read(cmd_buf, addr, len)) return -1;
+	memset(cmd_buf, 0x55, 32); // Test dispatch and error handling only.
+	return 1;
+}
+#endif
+int main(void)
+{
+	flash_size = SIZE;
+	crc32_init_table();
+	fail_read = getchar();
+	assert(fread(flash, 1, SIZE, stdin) == SIZE);
+	n = fread(input, 1, sizeof(input), stdin);
+	assert(n && input[pos++] == OBK_STUB_MAGIC);
+	handle_obk_frame();
+	assert(fwrite(flash, 1, SIZE, stdout) == SIZE);
+	assert(fwrite(output, 1, tx, stdout) == tx);
+}
+#else
+static uint8_t expected[SIZE], data[65536];
+static int crc_ok;
+int crc32_memory(uint32_t a, uint32_t l, uint32_t* r) { *r = 0; return crc_ok; }
 static void command(uint8_t type, uint32_t off, uint32_t len)
 {
 	fail_read = n = pos = tx = erases = pages = fail_erase = fail_program = 0;
@@ -197,6 +225,7 @@ int main(void)
 	handle_obk_frame();
 	assert(tx == output[2]+6 && !output[tx-2]);
 	assert(!memchr(output+4, OBK_CMD_RUN, output[2]));
+	assert(!memchr(output+4, OBK_CMD_READ_EFUSE, output[2]));
 	assert(memchr(output+4, OBK_CMD_GET_MAC, output[2]));
 	assert(memchr(output+4, OBK_CMD_READ_OTP, output[2]));
 #ifdef NO_MINIZ_DECOMPRESSION
@@ -207,9 +236,13 @@ int main(void)
 	command(OBK_CMD_RUN, 0, 0);
 	handle_obk_frame();
 	assert(output[4] == OBK_STATUS_NOT_SUPPORTED);
+	command(OBK_CMD_READ_EFUSE, 0, 0);
+	handle_obk_frame();
+	assert(output[4] == OBK_STATUS_NOT_SUPPORTED);
+	assert(flash_size_from_jedec(0x003b25c2) == 128U * 1024 * 1024); // MX66U1G45G
 	for(unsigned i = 0; i < 256; ++i)
 	{
-		unsigned d = (i >= 0x33 && i <= 0x3a) ? i-0x20 : i;
+		unsigned d = (i >= 0x33 && i <= 0x3b) ? i-0x20 : i;
 		assert(flash_size_from_jedec(i<<16) == ((d >= 19 && d <= 28) ? 1u<<d : 0u));
 	}
 	for(int fail = 0; fail <= 2; ++fail)
@@ -222,3 +255,4 @@ int main(void)
 	}
 	puts("Flash command, transfer, retry, boundary and fault tests passed");
 }
+#endif

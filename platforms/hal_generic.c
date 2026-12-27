@@ -119,6 +119,42 @@ void crc32_init_table(void)
 	}
 }
 
+#else
+
+__attribute__((weak))
+void crc32_init_table(void) { }
+
+#endif
+
+#ifdef PLATFORM_NO_XIP
+
+// On SPI-only targets addr is a flash offset, including offset zero.
+__attribute__((weak))
+int crc32_memory(uint32_t addr, uint32_t len, uint32_t* result)
+{
+	uint32_t crc = 0xFFFFFFFFU;
+	while(len)
+	{
+		uint32_t chunk = MIN(sizeof(cmd_buf), len);
+		if(!stub_flash_read(cmd_buf, addr, chunk)) return 0;
+		for(uint32_t i = 0; i < chunk; ++i)
+		{
+#ifdef FASTER_CRC32
+			crc = (crc >> 8) ^ Crc32Table[(crc ^ cmd_buf[i]) & 0xFFU];
+#else
+			crc = crc32_update_wire(crc, cmd_buf[i]);
+#endif
+		}
+		addr += chunk;
+		len -= chunk;
+		WATCHDOG_REFRESH();
+	}
+	*result = crc ^ 0xFFFFFFFFU;
+	return 1;
+}
+
+#elif defined(FASTER_CRC32)
+
 __attribute__((optimize("O2"), weak))
 int crc32_memory(uint32_t addr, uint32_t len, uint32_t* result)
 {
@@ -141,9 +177,6 @@ int crc32_memory(uint32_t addr, uint32_t len, uint32_t* result)
 }
 
 #else
-
-__attribute__((weak))
-void crc32_init_table() { }
 
 __attribute__((weak))
 int crc32_memory(uint32_t addr, uint32_t len, uint32_t* result)
@@ -360,6 +393,10 @@ int read_otp(void)
 		hal_spi_cmd(SPIFLASH_CMD_OTP_EXIT_KH);
 	}
 
+#ifdef XR_SPI_H
+	// A failed mode exit leaves the array inaccessible. Fail this request too.
+	if(!xr_mode_complete()) return -1;
+#endif
 	return read_len;
 }
 
@@ -373,12 +410,14 @@ int read_otp(void)
 
 #endif
 
+#ifndef PLATFORM_NO_XIP
 __attribute__((weak))
 int stub_flash_read(void* dest, uint32_t off, size_t len)
 {
 	memcpy(dest, (void*)(FLASH_BASE + off), len);
 	return 1;
 }
+#endif
 
 __attribute__((weak))
 void boot_from_flash() { }

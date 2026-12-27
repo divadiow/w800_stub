@@ -52,6 +52,16 @@ PYTHON
 "${cc[@]}" "${common[@]}" -DNO_MINIZ_COMPRESSION -DNO_MINIZ_DECOMPRESSION -o "$t/minimal"
 "$t/minimal"
 
+# Leave disabled miniz builds unoptimized to catch missing feature guards.
+for features in rw r w off; do
+    flags=(-O0 -DPLATFORM_XR806=1 -Wno-int-to-pointer-cast -Wno-pointer-to-int-cast)
+    [[ $features == *r* ]] || flags+=(-DNO_MINIZ_COMPRESSION)
+    [[ $features == *w* ]] || flags+=(-DNO_MINIZ_DECOMPRESSION)
+    [[ $features == rw ]] && flags+=(-Os -DFASTER_CRC32)
+    "${cc[@]}" "${flags[@]}" tests/common.c platforms/hal_generic.c "${miniz[@]}" -o "$t/stream"
+    python3 tests/common_stream.py "$t/stream" "$features"
+done
+
 ln=platforms/LN882H
 sed -n '/^static void spi_command(/,/^int flash_program_page(/{ /^int flash_program_page(/!p; }' "$ln/ln882x_flash.c" >"$t/ln.inc"
 for h in 0 1; do
@@ -80,3 +90,6 @@ sed -n '/^static void flash_wait_ready(/,/^static void flash_unprotect(/{ /^stat
         /^static void flash_unprotect(/,/^}/p; /^int flash_erase_chip(/,/^}/p' platforms/MT7697/mt7697_hal.c >"$t/mt.inc"
 "${cc[@]}" tests/drivers.c -o "$t/drivers"
 "$t/drivers"
+
+"${cc[@]}" tests/xr872.c -o "$t/xr872"
+"$t/xr872"

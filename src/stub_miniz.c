@@ -30,6 +30,7 @@ static uint8_t inflate_dictionary[TINFL_LZ_DICT_SIZE];
 #endif
 
 #ifndef NO_MINIZ_COMPRESSION
+#ifndef PLATFORM_NO_XIP
 static mz_bool deflate_output(const void* buffer, int len, void* user)
 {
 	miniz_output_t* output = (miniz_output_t*)user;
@@ -37,7 +38,6 @@ static mz_bool deflate_output(const void* buffer, int len, void* user)
 		output->ctx, (const uint8_t*)buffer, (uint32_t)len);
 }
 
-#ifndef PLATFORM_NO_XIP
 int stub_miniz_deflate_raw(const volatile uint8_t* src, uint32_t len, uint8_t level,
 	miniz_put_buffer_fn put_buffer, void* put_ctx)
 {
@@ -145,10 +145,13 @@ int stub_miniz_inflate_raw(miniz_get_buffer_fn get_buffer, void* get_ctx,
 		if(!input_len) return 0;
 
 		uint32_t input_pos = 0U;
-		while(input_pos < input_len)
+		// When the dictionary fills, tinfl can still hold an unfinished match
+		// and even the end-of-block code after consuming the last input byte.
+		// Only request another XMODEM packet on NEEDS_MORE_INPUT.
+		for(;;)
 		{
 			size_t input_bytes = input_len - input_pos;
-			size_t output_bytes = TDEFL_LZ_DICT_SIZE - dictionary_pos;
+			size_t output_bytes = TINFL_LZ_DICT_SIZE - dictionary_pos;
 			tinfl_status status = tinfl_decompress(&inflator,
 				cmd_buf + input_pos, &input_bytes,
 #ifdef NO_MINIZ_COMPRESSION
@@ -159,6 +162,10 @@ int stub_miniz_inflate_raw(miniz_get_buffer_fn get_buffer, void* get_ctx,
 				+ dictionary_pos, &output_bytes,
 				TINFL_FLAG_HAS_MORE_INPUT);
 			input_pos += (uint32_t)input_bytes;
+			// Don't send a known-bad final chunk to the flash writer. Earlier
+			// chunks of a streaming transfer may already have been programmed.
+			if(status < TINFL_STATUS_DONE ||
+				(status == TINFL_STATUS_DONE && output_bytes != expected_len - total)) return 0;
 			if(!write_inflate_output(put_buffer, put_ctx,
 #ifdef NO_MINIZ_COMPRESSION
 				inflate_dictionary
@@ -168,10 +175,9 @@ int stub_miniz_inflate_raw(miniz_get_buffer_fn get_buffer, void* get_ctx,
 				+ dictionary_pos, (uint32_t)output_bytes,
 				&total, expected_len)) return 0;
 			dictionary_pos += (uint32_t)output_bytes;
-			if(dictionary_pos == TDEFL_LZ_DICT_SIZE) dictionary_pos = 0U;
+			if(dictionary_pos == TINFL_LZ_DICT_SIZE) dictionary_pos = 0U;
 
-			if(status == TINFL_STATUS_DONE) return total == expected_len;
-			if(status < TINFL_STATUS_DONE) return 0;
+			if(status == TINFL_STATUS_DONE) return 1;
 			if(status == TINFL_STATUS_NEEDS_MORE_INPUT) break;
 			if(!input_bytes && !output_bytes) return 0;
 		}

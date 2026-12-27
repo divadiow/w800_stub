@@ -6,7 +6,7 @@ import gzip
 
 ROOT = Path(__file__).resolve().parents[1]
 SHA256 = {"ECR6600", "GD32VW553", "MT7697", "OPL1000A2",
-          "RTL8710B", "RTL8710C", "RTL8720E", "RTL8721DA"}
+          "RTL8710B", "RTL8710C", "RTL8720E", "RTL8721DA", "XR806", "XR809"}
 
 
 def commands(target, minimal):
@@ -27,7 +27,7 @@ def commands(target, minimal):
     if not minimal and target not in {"LN8825", "RTL8720D", "TR6260"}:
         codes.extend([0x96, 0x97])
     codes.append(0x98)
-    if target != "W800":
+    if target not in {"W800", "XR809", "XR872"}:
         codes.append(0x99)
     if target not in {"GD32VW553", "OPL1000A2"}:
         codes.append(0x9A)
@@ -39,6 +39,11 @@ def check_image(path, target, minimal):
     image = gzip.decompress(path.read_bytes())
     assert len(image) % 4 == 0, path
     assert image.count(commands(target, minimal)) == 1, path
+    if target == "XR809":
+        assert unpack_from("<II", image) == (0x50000, 0x10101), path
+        assert image[0x100:0x102] == b"\x72\xb6", path  # cpsid i
+    if target in {"XR806", "XR872"}:
+        assert image[:2] == b"\x72\xb6", path
     if target == "W800":
         magic, _, base, size, header, _, crc = unpack_from("<7I", image)
         assert magic == 0xA0FFFF9F and base == header == 0x20004000, path

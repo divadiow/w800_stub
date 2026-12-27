@@ -21,8 +21,8 @@ static uint8_t obk_crc8_sum(const uint8_t* data, uint32_t len)
 uint32_t flash_size_from_jedec(uint32_t id)
 {
 	uint8_t density = (uint8_t)((id >> 16) & 0xFFU);
-	// Alternate density codes 0x33..0x3a correspond to exponents 0x13..0x1a.
-	if(density >= 0x33U && density <= 0x3AU) density -= 0x20U;
+	// Alternate density codes 0x33..0x3b correspond to exponents 0x13..0x1b.
+	if(density >= 0x33U && density <= 0x3BU) density -= 0x20U;
 	if(density < 0x13U || density > 0x1CU)
 	{
 		return 0U;
@@ -163,6 +163,7 @@ static void xmodem_send_memory(uint32_t addr, uint32_t len, bool raw)
 	uart_putc(CAN); uart_putc(CAN);
 }
 
+#ifndef NO_MINIZ_COMPRESSION
 static int xmodem_tx_send_packet(xmodem_tx_stream_t* stream)
 {
 	uint8_t resp;
@@ -284,6 +285,7 @@ static int xmodem_send_compressed_memory(uint32_t addr, uint32_t len, uint8_t le
 	}
 	return xmodem_tx_finish(&stream);
 }
+#endif
 
 static int xmodem_rx_next_packet(xmodem_rx_stream_t* stream, bool finishing)
 {
@@ -359,6 +361,7 @@ fail:
 	return 0;
 }
 
+#ifndef NO_MINIZ_DECOMPRESSION
 static uint32_t xmodem_rx_get_buffer(void* ctx, uint8_t* buffer, uint32_t capacity)
 {
 	xmodem_rx_stream_t* stream = (xmodem_rx_stream_t*)ctx;
@@ -370,6 +373,7 @@ static uint32_t xmodem_rx_get_buffer(void* ctx, uint8_t* buffer, uint32_t capaci
 	stream->data_pos += chunk;
 	return chunk;
 }
+#endif
 
 static int xmodem_rx_finish(xmodem_rx_stream_t* stream)
 {
@@ -473,6 +477,7 @@ static int flash_writer_put_buffer(void* ctx, const uint8_t* buffer, uint32_t le
 	return 1;
 }
 
+#ifndef NO_MINIZ_DECOMPRESSION
 static int xmodem_receive_compressed_flash(uint32_t off, uint32_t len)
 {
 	xmodem_rx_stream_t stream = { 0U, 0U, 1U, 0U, 0U, 0U };
@@ -489,6 +494,7 @@ static int xmodem_receive_compressed_flash(uint32_t off, uint32_t len)
 	}
 	return xmodem_rx_finish(&stream);
 }
+#endif
 
 static int xmodem_receive_flash(uint32_t off, uint32_t len)
 {
@@ -719,7 +725,9 @@ static void handle_obk_frame(void)
 			uint32_t off = load_le32(cmd_buf);
 			uint32_t len = load_le32(cmd_buf + 4);
 			if(!range_is_within(off, len, 0, flash_size)) { obk_ack(type, OBK_STATUS_ADDR_ERROR); return; }
-			if(!sha256_memory_hardware(FLASH_BASE + off, len))
+			int status = sha256_memory_hardware(FLASH_BASE + off, len);
+			if(status < 0) { obk_ack(type, OBK_STATUS_ERROR); return; }
+			if(!status)
 			{
 				obk_ack(type, OBK_STATUS_NOT_SUPPORTED);
 				return;
@@ -839,6 +847,7 @@ static void handle_obk_frame(void)
 		}
 		case OBK_CMD_READ_EFUSE:
 		{
+#if !PLATFORM_W800 && !PLATFORM_XR872 && !PLATFORM_XR809
 			int len = read_efuse();
 			if(len < 0) { obk_ack(type, OBK_STATUS_ERROR); return; }
 			if(!len)
@@ -847,6 +856,9 @@ static void handle_obk_frame(void)
 				return;
 			}
 			obk_data_reply(type, cmd_buf, len, OBK_STATUS_SUCCESS);
+#else
+			obk_ack(type, OBK_STATUS_NOT_SUPPORTED);
+#endif
 			break;
 		}
 		case OBK_CMD_READ_OTP:
@@ -958,7 +970,7 @@ static void handle_obk_frame(void)
 				OBK_CMD_RUN,
 #endif
 				OBK_CMD_BAUD_CHANGE,
-#if PLATFORM_ECR6600 || PLATFORM_GD32VW553 || PLATFORM_MT7697 || PLATFORM_OPL1000A2 || \
+#if defined(PLATFORM_SUPPORTS_SHA256) || PLATFORM_ECR6600 || PLATFORM_GD32VW553 || PLATFORM_MT7697 || PLATFORM_OPL1000A2 || \
 	PLATFORM_RTL8710B || PLATFORM_RTL8710C || PLATFORM_RTL8720E || PLATFORM_RTL8721DA
 				OBK_CMD_FLASH_SHA256,
 #endif
@@ -985,7 +997,7 @@ static void handle_obk_frame(void)
 				OBK_CMD_FLASH_XMODEM_DL_Z,
 #endif
 				OBK_CMD_RAW_XMODEM_UL,
-#if !PLATFORM_W800
+#if !PLATFORM_W800 && !PLATFORM_XR872 && !PLATFORM_XR809
 				OBK_CMD_READ_EFUSE,
 #endif
 #ifdef PLATFORM_SUPPORTS_OTP

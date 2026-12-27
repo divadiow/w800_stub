@@ -34,6 +34,12 @@
 #include "OPL1000A2/opl1000a2_hal.h"
 #elif PLATFORM_MT7697
 #include "MT7697/mt7697_hal.h"
+#elif PLATFORM_XR806
+#include "XR806/xr806_hal.h"
+#elif PLATFORM_XR809
+#include "XR809/xr809_hal.h"
+#elif PLATFORM_XR872
+#include "XR872/xr872_hal.h"
 #endif
 
 #ifdef PLATFORM_NO_XIP
@@ -168,7 +174,7 @@ extern uint8_t cmd_buf[BUF_SIZE];
 uint32_t flash_size_from_jedec(uint32_t id);
 
 void uart_set_baud(uint32_t baud);
-#if PLATFORM_LN8825
+#if PLATFORM_LN8825 || PLATFORM_XR806 || PLATFORM_XR809 || PLATFORM_XR872
 int uart_try_set_baud(uint32_t baud);
 #else
 static inline int uart_try_set_baud(uint32_t baud)

@@ -20,3 +20,8 @@ for dir in platforms/*/; do
         cp "$build/$file" "$output/$file"
     done
 done
+
+if [[ ${GITHUB_ACTIONS:-} == true ]]; then
+    ./tests/run.sh
+    python3 tests/check_images.py
+fi
