@@ -309,10 +309,10 @@ void flash_program_page(uint32_t off, const uint8_t* data)
 	if(ret == 0) flash_wait_busy();
 }
 
-static int flash_erase_sector(uint32_t off)
+static int flash_erase_sector(uint32_t off, bool isBlock)
 {
 	uint8_t cmd[4];
-	cmd[0] = 0x20;
+	cmd[0] = isBlock ? 0xD8 : 0x20;
 	cmd[1] = (off >> 16) & 0xFF;
 	cmd[2] = (off >> 8) & 0xFF;
 	cmd[3] = off & 0xFF;
@@ -323,6 +323,7 @@ static int flash_erase_sector(uint32_t off)
 		ret = spi_tx(cmd, 4);
 		spi_cs_deassert();
 	}
+	if(ret == 0) ret = flash_wait_busy();
 	return ret;
 }
 
@@ -335,8 +336,16 @@ int flash_erase_range(uint32_t src, uint32_t len)
 	{
 		flash_revive();
 		spi_manual_cs_init();
-		if(flash_erase_sector(addr) != 0) return 0;
-		addr += FLASH_SECTOR_SIZE;
+		if((addr % 0x10000U == 0) && (end - addr >= 0x10000U))
+		{
+			if(flash_erase_sector(addr, true) != 0) return 0;
+			addr += FLASH_BLOCK_SIZE;
+		}
+		else
+		{
+			if(flash_erase_sector(addr, false) != 0) return 0;
+			addr += FLASH_SECTOR_SIZE;
+		}
 	}
 	return 1;
 }
