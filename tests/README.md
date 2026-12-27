@@ -47,6 +47,7 @@ python3 tests/rom/xr_smoke.py XR872 build/all/XR872_Stub.bin --xmodem
 python3 tests/rom/xr_smoke.py XR872 build/all/XR872_Stub.bin --xmodem --supplement
 python3 tests/rom/rtl_bd_smoke.py build/all
 python3 tests/rom/rtl_e_smoke.py build/all
+python3 tests/rom/startup.py build/all
 python3 tests/rom/gd_smoke.py build/all/GD32VW553_Stub.bin
 ```
 
@@ -60,3 +61,5 @@ python3 tests/rom/xr_smoke.py XR809 build/all/XR809_Stub.bin --rom /path/to/XR80
 The MT7697 accelerator timing experiment is separate from the normal tests. In `python3 tests/rom/legacy_smoke.py build/all . --chips MT7697 --mt-delay 100` the artificial delay intentionally exceeds the fixed wait. Expect an assertion about an early read. The units are emulated basic blocks without any calibrated relationship to elapsed hardware time. The default count is 3.
 
 The native matrix uses production command dispatch and platform feature flags with substitute hardware callbacks. Focused tests separately exercise actual driver functions. The CPU tests boot packaged code, with selected real ROM routines or modeled vendor calls and synthetic peripherals. Unicorn lacks some target-specific instructions. The GD32 test models two CSR operations and decodes the unsupported RV32 bit instructions it encounters. The RTL8720E and RTL8721DA test models DLS and LE. Unexpected instruction faults fail the tests.
+
+The [startup model](rom/startup.py) covers only the initial instruction sequences in the W800, ECR6600 and TR6260 packages. It decodes the C-SKY literal loads and branch, simulates BSS clearing and checks the vector table. On NDS32 it evaluates the immediate pairs for the stack, global pointer and first C call. It stops at the call target on all three. The expected encodings follow the repository toolchains. A compiler or startup change may require updating the decoder. The driver and dispatcher tests for these platforms run as native C.

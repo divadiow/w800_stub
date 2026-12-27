@@ -36,6 +36,7 @@ def main():
         roms = Path(tmp)
         for name, digest in required.items():
             (roms / (name + '.bin')).symlink_to(files[digest])
+        run('startup', args.images)
         run('legacy_rom', *(files[h] for h in legacy_rom.ROM_HASHES.values()))
         run('xr_pins', *(files[h] for h in xr_pins.ROMS))
         run('xr809_rom', roms / 'XR809.bin')
