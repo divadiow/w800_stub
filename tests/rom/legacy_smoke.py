@@ -6,7 +6,10 @@ The ROM folder should contain LN882H.bin and OPL1000.bin. The model supplies
 UART, SPI, clocks, cache flags, mapped array and initial loader state. OPL uses
 stand-ins for the three board/clock callbacks, with real SPI and flash ROM
 routines. LN8825 uses modeled memcpy/memset. RDA5981 CRC uses simulated DMA
-with deferred completion. Only synthetic data and read commands are used.
+with deferred completion. MT7697 models accelerator transfers with hashlib
+for the final digest and synthetic intermediate state. The delay counts
+emulated basic blocks. It has no calibrated relation to hardware time.
+Only synthetic data and read commands are used.
 """
 import argparse
 from collections import deque
@@ -17,7 +20,7 @@ import struct
 import zlib
 
 from unicorn import Uc, UC_ARCH_ARM, UC_MODE_MCLASS, UC_MODE_THUMB, UC_PROT_READ, UC_PROT_EXEC
-from unicorn import UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE, UC_HOOK_CODE
+from unicorn import UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE, UC_HOOK_CODE, UC_HOOK_BLOCK
 from unicorn.arm_const import UC_ARM_REG_PC, UC_ARM_REG_LR, UC_ARM_REG_SP, UC_ARM_REG_R0
 
 ROMS = {
@@ -40,7 +43,96 @@ def pack(n):
     return struct.pack('<I', n)
 
 
-def run(chip, image, rom_dir, opl_fault=False):
+MT_BASE = 0x20000000
+MT_UART = 0x83030000
+MT_ENGINE = 0x830f0000
+MT_LENGTHS = (1, 55, 56, 63, 64, 65, 127, 128, 129, LENGTH)
+
+
+def mt_exception(image):
+    """Enter the HardFault vector directly, stopping at the first ERR record."""
+    cpu = Uc(UC_ARCH_ARM, UC_MODE_MCLASS | UC_MODE_THUMB)
+    sp, reset, nmi, handler = struct.unpack_from('<4I', image)
+    assert sp == MT_BASE + 0x38000 and nmi == handler != reset
+    assert handler & 1 and MT_BASE < handler < MT_BASE + len(image)
+    cpu.mem_map(MT_BASE, sp - MT_BASE)
+    cpu.mem_write(MT_BASE, image)
+    cpu.mem_map(MT_UART, 0x1000)
+    cpu.mem_write(MT_UART + 0x14, pack(0x20))
+    cpu.reg_write(UC_ARM_REG_SP, sp)
+    output = bytearray()
+
+    def putc(m, access, addr, size, value, ctx):
+        output.append(value & 255)
+        if len(output) == 4:
+            m.emu_stop()
+
+    cpu.hook_add(UC_HOOK_MEM_WRITE, putc, begin=MT_UART, end=MT_UART)
+    cpu.emu_start(handler, 0xffffffff, count=10000)
+    assert output == b'ERR\0', (hex(handler), output)
+    return len(output)
+
+
+class MtDigest:
+    """Validate the driver/accelerator interface using synthetic transfers."""
+    def __init__(self, cpu, image_size, delay):
+        self.lengths = deque(MT_LENGTHS)
+        self.delay = delay
+        self.busy = 0
+        self.dest = None
+        self.payload = bytearray()
+        self.state = None
+        cpu.mem_map(MT_ENGINE, 0x4000)
+        cpu.hook_add(UC_HOOK_MEM_WRITE, self.start, begin=MT_ENGINE + 4, end=MT_ENGINE + 4)
+        cpu.hook_add(UC_HOOK_BLOCK, self.advance, begin=MT_BASE, end=MT_BASE + image_size - 1)
+
+    def start(self, m, access, addr, size, value, ctx):
+        def reg(offset):
+            return int.from_bytes(m.mem_read(MT_ENGINE + offset, 4), 'little')
+
+        assert not self.busy, 'accelerator control changed before completion'
+        if not value & 0x10:
+            return
+        assert value == 0x116 and reg(0x3200) == 0x10 and reg(12) == 16
+        src, dst = reg(16), reg(32)
+        assert not (src | dst) & 15 and abs(src - dst) >= 64
+        assert MT_BASE <= src <= MT_BASE + 0x38000 - 64
+        assert MT_BASE <= dst <= MT_BASE + 0x38000 - 32
+        if self.dest is None:
+            self.dest = dst
+            m.hook_add(UC_HOOK_MEM_READ, self.check_ready, begin=dst, end=dst + 31)
+        assert self.dest == dst
+        if self.state is not None:
+            words = tuple(reg(0x3000 + i * 16) for i in range(8))
+            assert words == struct.unpack('>8I', self.state)
+        self.payload.extend(m.mem_read(src, 64))
+        length = self.lengths[0]
+        if len(self.payload) >= length + 9:
+            data = self.payload[:length]
+            assert data == FLASH[OFFSET:OFFSET + length]
+            assert self.payload[length:] == b'\x80' + bytes((-length - 9) % 64) + struct.pack('>Q', length * 8)
+            self.result = hashlib.sha256(data).digest()
+            self.lengths.popleft()
+            self.payload.clear()
+            self.state = None
+        else:
+            # Opaque per-transfer token to check the byte order of driver
+            # state handoff. No hardware compression function is emulated.
+            self.state = bytes((i + len(self.payload) // 64) & 255 for i in range(32))
+            self.result = self.state
+        self.busy = self.delay
+
+    def advance(self, m, addr, size, ctx):
+        if self.busy:
+            self.busy -= 1
+            if not self.busy:
+                m.mem_write(self.dest, self.result)
+
+    def check_ready(self, m, access, addr, size, value, ctx):
+        assert not self.busy, 'accelerator output read before completion'
+
+
+def run(chip, image, rom_dir, opl_fault=False, mt_delay=3):
     cpu = Uc(UC_ARCH_ARM, UC_MODE_MCLASS | UC_MODE_THUMB)
     ln = chip in ('LN882H', 'LN8825')
     ln_h = chip == 'LN882H'
@@ -111,10 +203,10 @@ def run(chip, image, rom_dir, opl_fault=False):
         put(spi + 0x28, 10)
         put(uart + 4, 2)
     elif mt:
-        base = 0x20000000
+        base = MT_BASE
         sp, entry = struct.unpack_from('<II', image)
         assert sp == base + 0x38000 and base < entry < base + len(image) and entry & 1
-        uart, spi = 0x83030000, 0x83070000
+        uart, spi = MT_UART, 0x83070000
         cpu.mem_map(base, 0x38000)  # Match the linker boundary, including the stack.
         cpu.mem_write(base, bytes([0xa5]) * 0x38000)
         cpu.mem_map(0x100000, 0x10000)
@@ -125,6 +217,7 @@ def run(chip, image, rom_dir, opl_fault=False):
         put(uart + 0x14, 0x21)
         put(0x830081c0, 2 << 13)
         put(0x830081b8, 3 << 28)
+        digest = MtDigest(cpu, len(image), mt_delay)
     else:
         assert rda
         base, sp, entry = 0x100000, 0x120000, 0x100001
@@ -170,6 +263,10 @@ def run(chip, image, rom_dir, opl_fault=False):
             send(0x8f, pack(OFFSET) + pack(count), pack(zlib.crc32(FLASH[OFFSET:OFFSET+count])))
     if opl and not opl_fault:
         send(9, region, hashlib.sha256(data).digest())
+    if mt:
+        send(9, pack(OFFSET) + pack(0), status=2)
+        for length in MT_LENGTHS:
+            send(9, pack(OFFSET) + pack(length), hashlib.sha256(FLASH[OFFSET:OFFSET+length]).digest())
     send(0)
 
     dma = 0x40181000
@@ -257,6 +354,8 @@ def run(chip, image, rom_dir, opl_fault=False):
         cpu.hook_add(UC_HOOK_MEM_READ, read, begin=0x2020001c, end=0x2020001c)
     cpu.emu_start(entry, 0xffffffff, count=30000000)
     assert output == expected and not (incoming or tx or rx or pending), (chip, hex(cpu.reg_read(UC_ARM_REG_PC)), len(output))
+    if mt:
+        assert not (digest.lengths or digest.busy or digest.payload)
     return len(output)
 
 
@@ -268,12 +367,18 @@ if __name__ == '__main__':
     parser.add_argument('roms', type=Path)
     parser.add_argument('--chips', nargs='+', default=['LN882H', 'LN8825', 'OPL1000A2', 'RDA5981', 'MT7697'])
     parser.add_argument('--opl-fault', action='store_true', help='also require OPL read errors to propagate')
+    parser.add_argument('--mt-delay', type=int, default=3,
+                        help='emulated basic blocks before MT digest completion (100 probes early reads)')
     args = parser.parse_args()
+    if args.mt_delay < 1:
+        parser.error('--mt-delay must be positive')
     for chip in args.chips:
         for variant in ('', 'minimal'):
             path = args.build / variant / (chip + '_Stub.bin')
             image = gzip.decompress(path.read_bytes())
-            count = run(chip, image, args.roms)
+            count = run(chip, image, args.roms, mt_delay=args.mt_delay)
             if chip == 'OPL1000A2' and args.opl_fault:
                 count += run(chip, image, args.roms, opl_fault=True)
+            if chip == 'MT7697':
+                count += mt_exception(image)
             print(f'{chip} {variant or "full"} passed, {count} UART bytes')

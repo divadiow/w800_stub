@@ -16,6 +16,16 @@ python3 tests/check_images.py
 
 A single build produces `build/XR872/XR872_Stub.bin` in this example. The matrix publishes gzip images under `build/all/` and `build/all/minimal/`. The minimal builds disable compression and KV. LN8825, RTL8720D and TR6260 omit compression in both builds. Decompress the selected file once before uploading and honour its platform-specific header or vector layout.
 
+## Xradio targets
+
+| Platform | Source | Full build | Minimal build |
+|---|---|---|---|
+| XR806 | [XR806](platforms/XR806) | `XR806_Stub.bin` | `minimal/XR806_Stub.bin` |
+| XR809 | [XR809](platforms/XR809) | `XR809_Stub.bin` | `minimal/XR809_Stub.bin` |
+| XR872 | [XR872](platforms/XR872) | `XR872_Stub.bin` | `minimal/XR872_Stub.bin` |
+
+These are paths inside the [workflow artifact](https://github.com/divadiow/w800_stub/actions/workflows/workflow.yaml). To build XR809 by itself, run `make PLATFORM=XR809 all`. The XR809 V1 image has a different vector table, load address and entry point from the other two. See [XR handoff and capabilities](tests/XR.md).
+
 ## Flash operations
 
 Use aligned 4 KiB sectors for range erases and align download starts to a sector. The stub preserves the suffix of a partial final sector by reading, erasing, rewriting and verifying it. A power interruption during that operation can lose the sector. Keep a backup before any mutation. Full compression builds use raw DEFLATE with [miniz](third_party/miniz/LICENSE).

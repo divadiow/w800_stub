@@ -2,8 +2,8 @@
 
     python3 tests/rom/rtl_e_smoke.py build/all
 
-This checks the start table, stack, clock setup path, ID, upload, CRC and
-digest dispatch. PLL readiness, ROM and peripheral timing are modeled.
+This checks the start table, stack, clock source and divider changes,
+ID, upload, CRC and digest dispatch. PLL readiness, ROM and timing are modeled.
 """
 import argparse
 from collections import deque
@@ -22,7 +22,7 @@ from legacy_smoke import ID, FLASH, OFFSET, LENGTH, frame, pack
 LOAD, TOP, ARRAY = 0x3000a020, 0x3007ff00, 0x08000000
 
 
-def run(chip, image):
+def run(chip, image, minimal=False, xtal=40_000_000):
     is_e = chip == 'RTL8720E'
     uart = 0x41014000 if is_e else 0x4100f000
     rd_id = 81 if is_e else 65
@@ -38,7 +38,16 @@ def run(chip, image):
     cpu.mem_map(0x20000000, 0x10000)
     cpu.mem_map(0x41000000, 0x20000)
     cpu.mem_map(0xe000e000, 0x1000)
-    cpu.mem_write(0x41008474, pack(1))
+    sys = 0x4100c000 if is_e else 0x41008000
+    pll = sys + 0x440
+    select = sys + 0x218
+    source = 4 if is_e else 15
+    # Exercise a warm handoff too, starting with the PLL already selected.
+    warm = xtal == 26_000_000
+    if warm:
+        cpu.mem_write(select, pack(source))
+        cpu.mem_write(pll, pack(0x1000 if is_e else 0xa0001000))
+        cpu.mem_write(pll + (16 if is_e else 20), pack(0x1000 if is_e else 0x4018))
     cpu.mem_map(ARRAY, len(FLASH), UC_PROT_READ)
     cpu.mem_write(ARRAY, FLASH)
     cpu.mem_map(0x10000, 0x20000, UC_PROT_READ | UC_PROT_EXEC)
@@ -48,6 +57,27 @@ def run(chip, image):
     message = bytearray()
     calls = []
     baud = []
+    writes = {}
+    delays, recalibrations = [], []
+    polls = 0
+
+    def clock_write(m, access, addr, width, value, ctx):
+        assert width == 4
+        writes.setdefault(addr, []).append(value & 0xffffffff)
+
+    def ready(m, access, addr, width, value, ctx):
+        nonlocal polls
+        polls += 1
+        if polls == 3:
+            m.mem_write(addr, pack(1))
+
+    def check_pll(base, target):
+        # Independent fixed-point ratio, including the 13-bit fractional field.
+        ratio = target * 65536 // xtal
+        div = ((ratio >> 16) - 2) << 5
+        frac = ((ratio & 8191) << 19) | (((ratio >> 13) & 7) << 16)
+        assert writes[base + 4] == [div, div | 0x8000, div]
+        assert writes[base + 12] == [frac]
 
     def send(op, arg=b'', payload=b'', status=0):
         received.extend(frame(op, arg))
@@ -80,8 +110,18 @@ def run(chip, image):
             assert LOAD <= a <= TOP - c
             m.mem_write(a, bytes(m.mem_read(b, c)))
             ret = a
-        elif name in ('CPU_ClkGet', 'XTAL_ClkGet', 'PLL_ClkGet'):
-            ret = {'CPU_ClkGet': 310000000, 'XTAL_ClkGet': 40000000, 'PLL_ClkGet': 620000000}[name]
+        elif name == 'XTAL_ClkGet':
+            ret = xtal
+        elif name == 'CPU_ClkGet':
+            ret = 310_000_000 if writes.get(select, [0])[-1] == source else xtal
+        elif name == 'PLL_ClkGet':
+            if is_e:
+                assert a == calls.count(name) + 1
+            ret = 500_000_000 if is_e and a == 3 else 620_000_000
+        elif name == 'DelayUs':
+            delays.append(a)
+        elif name == 'DelayClkUpdate':
+            recalibrations.append(a)
         elif name == 'FLASH_StructInit':
             assert a == 0x20004014
             m.mem_write(a + rd_id, b'\x9f')
@@ -100,7 +140,7 @@ def run(chip, image):
             m.mem_write(a, hashlib.sha256(message).digest())
         else:
             assert name in ('RCC_PeriphClockSource_PSRAM', 'RCC_PeriphClockCmd', 'RCC_PeriphClockSource_SPIC', 'CRYPTO_SHA_Init',
-                            'DelayUs', 'DelayClkUpdate', 'DiagPrintf', 'FLASH_DeepPowerDown', 'SYSCFG_OTP_SPICAddr4ByteEn'), name
+                            'DiagPrintf', 'FLASH_DeepPowerDown', 'SYSCFG_OTP_SPICAddr4ByteEn'), name
         if name.startswith('rtl_crypto_sha2_'):
             failure = {'rtl_crypto_sha2_init': 2, 'rtl_crypto_sha2_update': 3,
                        'rtl_crypto_sha2_final': 4}
@@ -121,6 +161,12 @@ def run(chip, image):
             m.emu_stop()
 
     cpu.hook_add(UC_HOOK_CODE, stub, begin=0x10000, end=0x2ffff)
+    cpu.hook_add(UC_HOOK_MEM_WRITE, clock_write, begin=sys + 0x210, end=sys + 0x224)
+    cpu.hook_add(UC_HOOK_MEM_WRITE, clock_write, begin=pll, end=pll + 0x34)
+    if is_e:
+        cpu.hook_add(UC_HOOK_MEM_WRITE, clock_write, begin=0x20001038, end=0x20001038)
+    else:
+        cpu.hook_add(UC_HOOK_MEM_READ, ready, begin=pll + 0x34, end=pll + 0x34)
     cpu.hook_add(UC_HOOK_MEM_READ, read, begin=uart, end=uart + 0xff)
     cpu.hook_add(UC_HOOK_MEM_WRITE, write, begin=uart + 0x5c, end=uart + 0x5c)
     # Do not inherit a usable stack. The stub must establish its own.
@@ -152,6 +198,29 @@ def run(chip, image):
     assert expected == output and not received, (hex(cpu.reg_read(UC_ARM_REG_PC)), calls[-5:])
     assert TOP - 16384 <= cpu.reg_read(UC_ARM_REG_SP) < TOP
     assert baud == [115200, 921600] and 'FLASH_RxCmd' in calls
+    if minimal:
+        # Either NO_MINIZ flag removes the entire clock setup from stub_start.
+        assert not writes and not polls and not delays and not recalibrations
+        assert not {'CPU_ClkGet', 'XTAL_ClkGet', 'PLL_ClkGet'}.intersection(calls)
+        return
+    assert calls.count('CPU_ClkGet') == 2
+    assert calls.count('XTAL_ClkGet') == calls.count('PLL_ClkGet') == (2 if is_e else 1)
+    assert writes[select] == ([0, source] if warm or not is_e else [source])
+    check_pll(pll, 620_000_000)
+    if is_e:
+        check_pll(pll + 16, 500_000_000)
+        assert writes[pll] == writes[pll + 16] == [0, 0x1000]
+        assert writes[0x20001038] == [xtal // 1_000_000, 310]
+        assert delays == [1, 30, 1, 30]
+        # CPU /2, SRAM /4, HBUS and DMA /7, PSRAM /2.
+        assert writes[sys + 0x220] == [0x61630011]
+    else:
+        assert polls == 3 and delays == [1, 1, 60]
+        assert recalibrations == [xtal, 310_000_000]
+        assert writes[pll + 20][-3:] == [0, 0x18, 0x4018]
+        assert writes[pll][-3:] == [0xa0051000, 0xa0050000, 0xa0051000]
+        # HP /2, LP /6, SRAM /2 from HP, peripheral and QSPI /7.
+        assert writes[sys + 0x220] == [0x60010651]
 
 
 if __name__ == '__main__':
@@ -163,5 +232,9 @@ if __name__ == '__main__':
     for chip in ('RTL8720E', 'RTL8721DA'):
         for variant in ('', 'minimal'):
             path = args.artifacts / variant / (chip + '_Stub.bin')
-            run(chip, gzip.decompress(path.read_bytes()))
-            print(chip, variant or 'full', 'boot, upload, CRC and simulated SHA passed')
+            image = gzip.decompress(path.read_bytes())
+            run(chip, image, minimal=bool(variant))
+            if not variant:
+                run(chip, image, xtal=26_000_000)
+            clocks = 'inherited clocks' if variant else '40/26 MHz PLL setup'
+            print(chip, variant or 'full', clocks, 'boot, upload, CRC and simulated SHA passed')

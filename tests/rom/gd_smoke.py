@@ -140,6 +140,8 @@ def run(image, port, version):
                 cpu.reg_write(rd, rs1 & ~(1 << bit))
             elif func == 0x28001013:  # bseti
                 cpu.reg_write(rd, rs1 | (1 << bit))
+            elif func == 0x48005033:  # bext
+                cpu.reg_write(rd, (rs1 >> (rs2 & 31)) & 1)
             elif func == 0x48005013:  # bexti
                 cpu.reg_write(rd, (rs1 >> bit) & 1)
             elif func in (0x20002033, 0x20004033, 0x20006033):  # shNadd

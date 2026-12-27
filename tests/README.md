@@ -44,9 +44,19 @@ The scripts can also be used independently. For example the following tests requ
 
 ```sh
 python3 tests/rom/xr_smoke.py XR872 build/all/XR872_Stub.bin --xmodem
+python3 tests/rom/xr_smoke.py XR872 build/all/XR872_Stub.bin --xmodem --supplement
 python3 tests/rom/rtl_bd_smoke.py build/all
 python3 tests/rom/rtl_e_smoke.py build/all
 python3 tests/rom/gd_smoke.py build/all/GD32VW553_Stub.bin
 ```
+
+For XR809, use the following commands for the full build. Repeat with `build/all/minimal/XR809_Stub.bin` for minimal. The first run checks package settings 0, 2 and 6. The second boot checks the reaction to an unknown ROM and the entire simulated array after chip erase.
+
+```sh
+python3 tests/rom/xr_smoke.py XR809 build/all/XR809_Stub.bin --rom /path/to/XR809.bin --xmodem
+python3 tests/rom/xr_smoke.py XR809 build/all/XR809_Stub.bin --rom /path/to/XR809.bin --xmodem --supplement
+```
+
+The MT7697 accelerator timing experiment is separate from the normal tests. In `python3 tests/rom/legacy_smoke.py build/all . --chips MT7697 --mt-delay 100` the artificial delay intentionally exceeds the fixed wait. Expect an assertion about an early read. The units are emulated basic blocks without any calibrated relationship to elapsed hardware time. The default count is 3.
 
 The native matrix uses production command dispatch and platform feature flags with substitute hardware callbacks. Focused tests separately exercise actual driver functions. The CPU tests boot packaged code, with selected real ROM routines or modeled vendor calls and synthetic peripherals. Unicorn lacks some target-specific instructions. The GD32 test models two CSR operations and decodes the unsupported RV32 bit instructions it encounters. The RTL8720E and RTL8721DA test models DLS and LE. Unexpected instruction faults fail the tests.

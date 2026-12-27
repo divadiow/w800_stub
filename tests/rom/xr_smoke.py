@@ -46,7 +46,14 @@ def fake_flash(off, size):
     return bytes((i ^ (i >> 8) ^ (i >> 16)) & 255 for i in range(off, off + size))
 
 
-def run(chip, image, rom, package, minimal, xmodem):
+def run(chip, image, rom, package, minimal, xmodem, supplement=False):
+    # The second boot uses a 512 KiB synthetic NOR with no OTP descriptor.
+    # It also varies one handoff assumption on each supported SOC.
+    flash_id = bytes.fromhex('ef4013') if supplement else ID
+    fast_clock = supplement and chip == 'XR872'
+    keep_psram = supplement and chip == 'XR806'
+    if supplement and chip == 'XR809':
+        rom = bytes(65536)
     v1 = chip == 'XR809'
     base = 0x10000 if v1 else 0x201000
     top = 0x50000 if v1 else 0x240000
@@ -78,17 +85,20 @@ def run(chip, image, rom, package, minimal, xmodem):
     wr(PACKAGE, package)
     wr(0x4004000C, 3 if v1 else 2)
     wr(0x40040020, 1 << 31)
-    wr(0x40040034, 9)
+    wr(0x40040034, 1 if fast_clock else 9)
     wr(UART + 0x0C, 3)
     wr(MODE, 0x22)  # UART0 PB0/1
-    wr(MAP, 1 if package & 2 else 0)
+    wr(MAP, 3 if keep_psram else (1 if package & 2 else 0))
     inbound, expected = deque(), bytearray()
     offset, length = 0x12FAD, 1153
     span = struct.pack('<II', offset, length)
     data = fake_flash(offset, length)
     product = struct.pack('<II', zlib.crc32(chip.encode()), package)
 
+    exercised = set()
+
     def request(op, args=b'', reply=b'', status=0):
+        exercised.add(op)
         inbound.extend(wire(op, args))
         expected.extend(wire(op, reply, status))
 
@@ -100,11 +110,14 @@ def run(chip, image, rom, package, minimal, xmodem):
     cmds += [0x98] + ([0x99] if chip == 'XR806' else []) + [0x9A, 0x9F, 0xFF]
     request(0xFF, reply=bytes(cmds))
     request(0x20, reply=product)
-    request(0x90, reply=ID + b'\0')
+    request(0x90, reply=flash_id + b'\0')
     # Only synthetic values. Exercise dispatch and the real register offsets
     # without reading a physical chip or a device-specific data dump.
     otp = {n << 12: bytes((n * 9 + i) & 255 for i in range(256)) for n in (1, 2, 3)}
-    request(0x9A, reply=b''.join(otp.values()))
+    if supplement:
+        request(0x9A, status=16)
+    else:
+        request(0x9A, reply=b''.join(otp.values()))
     if chip == 'XR806':
         values = bytes(range(128))
         cpu.mem_write(0x40043D00, values)
@@ -116,12 +129,14 @@ def run(chip, image, rom, package, minimal, xmodem):
     request(0x03, span, data[:1024])
     expected.extend(wire(0x03, data[1024:], 0))
     request(0x8F, span, struct.pack('<I', zlib.crc32(data)))
-    if chip in ROM_HASH:
+    if v1 and supplement:
+        request(0x09, span, status=1)
+    elif chip in ROM_HASH:
         request(0x09, span, hashlib.sha256(data).digest())
     # A partial-sector update crossing one page boundary. Compare all
     # modified and preserved bytes, including the untouched sector suffix.
     sector = 0x4000
-    flash = bytearray(fake_flash(0, 0x20000))
+    flash = bytearray(fake_flash(0, 1 << flash_id[2]))
     wanted = flash.copy()
     change = bytes(b ^ 0xA7 for b in flash[sector:sector + 257])
     wanted[sector:sector + len(change)] = change
@@ -129,6 +144,7 @@ def run(chip, image, rom, package, minimal, xmodem):
     request(2, bytes(1) + change)
     request(3, struct.pack('<II', sector, 300), wanted[sector:sector + 300])
     sectors = [sector]
+    compressed_at = None
     if xmodem:
         # Raw download and independent upload with a NAK on the first block.
         target = 0x1000
@@ -174,11 +190,40 @@ def run(chip, image, rom, package, minimal, xmodem):
             inbound.append(4)
             expected.append(6)
             request(3, struct.pack('<II', target + 32704, 160), wanted[target + 32704:target + 32864])
+        # Decode the returned raw DEFLATE stream independently of miniz.
+        request(0x96, struct.pack('<II', sector, 300), status=16 if minimal else 0)
+        if not minimal:
+            inbound.extend([0x43, 6, 6])
+            compressed_at = len(expected)
+            expected.extend(bytes(1029) + bytes([4]))
+        # Use a synthetic scratch word outside the linked image and stack.
+        slot = struct.pack('<I', top - 0x4800)
+        sample = bytes.fromhex('11223344')
+        request(0x22, slot + sample)
+        request(0x21, slot, sample)
+        request(1, slot + struct.pack('<I', 4))
+        request(1, bytes(1) + sample[::-1])
+        request(0x98, slot + struct.pack('<I', 4))
+        inbound.extend([0x15, 6, 6])
+        body = sample[::-1].ljust(128, bytes([255]))
+        expected.extend(bytes([1, 1, 254]) + body + bytes([sum(body) & 255, 4]))
+        request(4, struct.pack('<II', 0x10000, 4096))
+        wanted[0x10000:0x11000] = bytes([255]) * 4096
+        request(3, struct.pack('<II', 0xffff, 4), wanted[0xffff:0x10003])
+    if supplement:
+        request(5)
+        request(3, struct.pack('<II', len(flash)-1, 1), bytes([255]))
     request(0x07, struct.pack('<I', 0xFFFFFFFF), status=1)
-    # None of these clock setups can generate 1.2 MHz within 3%.
-    request(0x07, struct.pack('<I', 1200000), status=1)
-    request(0x07, struct.pack('<I', 1500000))
+    if not fast_clock:
+        request(0x07, struct.pack('<I', 1200000), status=1)
+    request(0x07, struct.pack('<I', 921600 if fast_clock else 1500000))
     request(0)
+    # Stop on arrival at a sentinel. No downloaded code is executed.
+    stop = top - 0x4900
+    request(0x9f, struct.pack('<I', stop | 1))
+    if xmodem:
+        missing = set(cmds) - exercised
+        check(missing == (set() if supplement else {5}), f'unexercised commands {missing}')
 
     spi_tx, spi_rx, outbound, divisor = bytearray(), deque(), bytearray(), bytearray()
     commands = []
@@ -200,7 +245,7 @@ def run(chip, image, rom, package, minimal, xmodem):
             spi_rx.append((2 if wel else 0) | busy)
             busy = False
         elif op == 0x9F:
-            spi_rx.extend(ID)
+            spi_rx.extend(flash_id)
         elif op == 0x48:
             check(tx == 5 and not spi_tx[4] and rx == 256, 'bad OTP read')
             spi_rx.extend(otp[addr])
@@ -210,11 +255,15 @@ def run(chip, image, rom, package, minimal, xmodem):
         elif op == 6:
             check(not wel and tx == 1, 'unexpected write enable')
             wel = True
+        elif op == 0xc7:
+            check(supplement and wel and tx == 1 and flash == wanted, 'incorrect state before bulk erase')
+            wel, busy = False, True
+            flash[:] = bytes([255]) * len(flash)
         elif op in (2, 0x20):
             check(wel, 'missing write enable')
             wel, busy = False, True
             if op == 0x20:
-                check(addr in sectors and tx == 4, 'wrong sector')
+                check((addr in sectors or (xmodem and addr == 0x10000)) and tx == 4, 'wrong sector')
                 flash[addr:addr + 4096] = bytes([255]) * 4096
             else:
                 check(tx == 260 and addr % 256 == 0, 'invalid page')
@@ -262,26 +311,40 @@ def run(chip, image, rom, package, minimal, xmodem):
             divisor.append(value)
         elif addr == UART:
             pos = len(outbound)
-            check(value == expected[pos], f'UART byte {pos} expected {expected[pos]:02x}, got {value:02x}')
+            if compressed_at is None or not compressed_at <= pos < compressed_at + 1029:
+                check(value == expected[pos], f'UART byte {pos} expected {expected[pos]:02x}, got {value:02x}')
             outbound.append(value)
-            if len(outbound) == len(expected):
-                m.emu_stop()
 
     cpu.hook_add(UC_HOOK_MEM_READ, read, begin=0x40000000, end=0x40050FFF)
     cpu.hook_add(UC_HOOK_MEM_WRITE, write, begin=0x40000000, end=0x40050FFF)
-    cpu.emu_start(entry, 0xFFFFFFFF, count=100_000_000)
+    cpu.emu_start(entry, stop, count=100_000_000)
+    check(cpu.reg_read(UC_ARM_REG_PC) == stop, 'missing jump to sentinel')
+    if compressed_at is not None:
+        packet = outbound[compressed_at:compressed_at + 1029]
+        check(packet[:3] == bytes([2, 1, 254]), 'compressed upload frame')
+        body = packet[3:-2]
+        check(binascii.crc_hqx(body, 0) == int.from_bytes(packet[-2:], 'big'), 'frame CRC')
+        decoder = zlib.decompressobj(-15)
+        check(decoder.decompress(body) == wanted[sector:sector+300] and decoder.eof, 'compressed read')
+        check(all(v == 255 for v in decoder.unused_data), 'XMODEM padding')
+        expected[compressed_at:compressed_at+1029] = packet
     check(not inbound and outbound == expected, f'stalled at {cpu.reg_read(UC_ARM_REG_PC):#x}')
     check(cpu.reg_read(UC_ARM_REG_SP) in range(top - 16384, top + 1), 'stack location')
     check(commands[:5] == [5, 5, 5, 5, 0x9F] and
-          commands.count(0x20) == len(sectors) and commands.count(2) == 16 * len(sectors),
+          commands.count(0x20) == len(sectors) + int(xmodem) and commands.count(2) == 16 * len(sectors)
+          and commands.count(0xc7) == int(supplement),
           f'unexpected command sequence {commands}')
+    if fast_clock:
+        check(rd(0x4004045c) == 0x100000c, 'APBS divide by 13')
+    if supplement:
+        wanted[:] = bytes([255]) * len(wanted)
     check(flash == wanted and not (wel or busy or pending), 'sector suffix or flash state')
     check(divisor == b'\x01\x00' and rd(UART + 0x0C) == 3 and not rd(UART + 0xA4),
           f'bad UART divisor or latch state {divisor.hex()}')
     check(rd(MODE) & 255 == 0x22, 'UART pins disturbed')
     if package & 2:
         check((rd(MODE + 4) >> 8) & 0xFFFF == 0x3333, 'SiP pinmux')
-        check(v1 or rd(MAP) == 0x429D0000, 'SiP routing')
+        check(v1 or rd(MAP) == (0x429D0002 if keep_psram else 0x429D0000), 'SiP routing')
         wp, cs = (14 if v1 and package & 4 else 8), 12
     else:
         check(rd(MODE) >> 16 == 0x2222, 'external pinmux')
@@ -289,6 +352,8 @@ def run(chip, image, rom, package, minimal, xmodem):
     for pin in (wp, wp + 1, cs):
         check((rd(PULL) >> (2 * pin)) & 3 == 1, f'missing pull-up PB{pin}')
     variant = 'minimal' if minimal else 'full'
+    if supplement:
+        variant += ' supplemental'
     print(f'{chip} {variant} package {package} OK, {len(outbound)} UART bytes, {len(commands)} SPI transactions')
 
 
@@ -298,6 +363,7 @@ if __name__ == '__main__':
     p.add_argument('image', type=Path)
     p.add_argument('--rom', type=Path)
     p.add_argument('--xmodem', action='store_true', help='also test raw transfers and a 32769-byte compressed download')
+    p.add_argument('--supplement', action='store_true', help='test synthetic chip erase and alternative handoff')
     p.add_argument('--minimal', action='store_true', help='expect no compression commands')
     args = p.parse_args()
     rom = args.rom.read_bytes() if args.rom else b''
@@ -306,5 +372,6 @@ if __name__ == '__main__':
     elif rom:
         p.error('XR872 uses no ROM helpers')
     image = gzip.decompress(args.image.read_bytes())
-    for package in ((0, 2, 6) if args.chip == 'XR809' else (0, 2)):
-        run(args.chip, image, rom, package, args.minimal or args.image.parent.name == "minimal", args.xmodem)
+    packages = (0, 2, 6) if args.chip == 'XR809' else (0, 2)
+    for package in packages[-1:] if args.supplement else packages:
+        run(args.chip, image, rom, package, args.minimal or args.image.parent.name == "minimal", args.xmodem, args.supplement)

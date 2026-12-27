@@ -50,6 +50,7 @@ def main():
             for chip in ('XR806', 'XR809', 'XR872'):
                 capture = ['--rom', roms / (chip + '.bin')] if chip != 'XR872' else []
                 run('xr_smoke', chip, folder / (chip + '_Stub.bin'), '--xmodem', *capture)
+                run('xr_smoke', chip, folder / (chip + '_Stub.bin'), '--xmodem', '--supplement', *capture)
     print('Completed 28 packaged images and checks of ten ROM captures')
 
 

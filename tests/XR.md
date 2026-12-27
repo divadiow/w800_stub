@@ -12,6 +12,12 @@ XR809 starts with a 256-byte vector table. Its first two words are `0x50000` and
 
 All three use SPI0 in SRAM with no XIP. They support product ID, JEDEC ID, CRC32, legacy and raw XMODEM transfers, sector and chip erase, baud changes, and the common memory and capability commands. Full builds also support compressed reads and writes. Flash OTP support depends on the JEDEC table. RUN is unadvertised. No verified XR872 ROM digest contract or portable XR809/XR872 silicon eFuse reader was established here. XR809 checks the captured ROM code range before using its digest ABI. An unknown revision fails that command.
 
+## Offline regression cases
+
+The [native UART and GPIO tests](xr_extra.c) run all 36 chip-specific C definitions. A failed attempt to select the XR809 UART divisor latch used to write to the transmit and interrupt registers and report success. The v1 code now rejects an occupied UART or a failed latch before writing the divisor. The tests check the old line and halt registers, queued data and interrupt state.
+
+The [CPU tests](rom/xr_smoke.py) start both compiled variants on each supported pad configuration. The first run uses a simulated 2 MiB flash with a known OTP layout. A supplemental run uses a 512 KiB array, rejects unsupported OTP, compares all bytes before erasure and verifies a complete chip erase. The supplemental runs also check an unknown XR809 ROM, XR806 PSRAM routing and the XR872 921600 baud plan. Together the runs issue each advertised command, including the jump to a simulator stop address. No downloaded payload is executed.
+
 ## What the ROM actually does
 
 The [ROM tests](rom/xr_pins.py) execute the helpers on reference captures under Unicorn with modeled GPIO registers. The two XR872 captures agree. Addresses below are code offsets without the Thumb bit.
