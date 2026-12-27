@@ -229,11 +229,6 @@ done:
 	return 1;
 }
 
-void uart_set_baud(uint32_t baud)
-{
-	(void)uart_try_set_baud(baud);
-}
-
 void nds32_dcache_invalidate(void)
 {
 	__nds32__cctl_l1d_invalall();

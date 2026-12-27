@@ -33,11 +33,6 @@ int uart_try_set_baud(uint32_t baud)
 	return 1;
 }
 
-void uart_set_baud(uint32_t baud)
-{
-	(void)uart_try_set_baud(baud);
-}
-
 void uart_init(void)
 {
 	gpioa_select_uart(1 << 3, LN882H_UART0_RX_FUNC);

@@ -38,11 +38,6 @@ int uart_try_set_baud(uint32_t baud)
 	return !(LN8825_UART_REG(LN8825_UART_LCR) & LN8825_UART_LCR_DLAB);
 }
 
-void uart_set_baud(uint32_t baud)
-{
-	(void)uart_try_set_baud(baud);
-}
-
 void uart_init(void)
 {
 	/* Preserve SDK call order: RX selector 5 on pad 18, then TX selector 4 on pad 19. */

@@ -123,11 +123,6 @@ int uart_try_set_baud(uint32_t baud)
 	return 0;
 }
 
-void uart_set_baud(uint32_t baud)
-{
-	(void)uart_try_set_baud(baud);
-}
-
 static void flash_pins(void)
 {
 	/* BROM 0x2770 and factory loader 0x10bca use SPI0 on PB10..13

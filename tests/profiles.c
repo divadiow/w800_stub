@@ -40,9 +40,10 @@ static int prompt;
 static void test_jump(void) { ++jumped; }
 void boot_from_flash(void) { ++rebooted; }
 void flash_init(void) {}
-void uart_set_baud(uint32_t baud) { baud_rate = baud; }
 #if PLATFORM_LN8825 || PLATFORM_LN882H || PLATFORM_MT7697 || PLATFORM_W800 || PLATFORM_XR806 || PLATFORM_XR809 || PLATFORM_XR872 || PLATFORM_ECR6600 || PLATFORM_TR6260 || PLATFORM_GD32VW553
-int uart_try_set_baud(uint32_t baud) { uart_set_baud(baud); return 1; }
+int uart_try_set_baud(uint32_t baud) { baud_rate = baud; return 1; }
+#else
+void uart_set_baud(uint32_t baud) { baud_rate = baud; }
 #endif
 void uart_putc(uint8_t c) { assert(sent < sizeof(output)); output[sent++] = c; }
 int8_t uart_getc_timeout(uint8_t* out, uint32_t loops)
@@ -98,7 +99,9 @@ int sha256_memory_hardware(uint32_t addr, uint32_t n)
 }
 uint8_t get_chip_data(void) { memset(cmd_buf, 0x77, 4); return 4; }
 int read_factory_mac(uint8_t* mac) { memset(mac, 0x66, 6); return 1; }
+#if !PLATFORM_W800 && !PLATFORM_XR872 && !PLATFORM_XR809
 int read_efuse(void) { memset(cmd_buf, 0x88, 16); return 16; }
+#endif
 uint32_t hal_read_otp(uint32_t size, uint32_t count, uint32_t step, uint32_t start, uint32_t mode)
 {
 	assert(size * count <= BUF_SIZE);
@@ -134,14 +137,14 @@ static void dispatch(uint8_t op, const void* p, unsigned n, unsigned status, uns
 {
 	sent=consumed=received=0;
 	frame(op,p,n);
-	if(op==1 || op==2) frame(op,(uint8_t[]){0,11,22,33,44},5);
+	if((op==1 || op==2) && !status) frame(op,(uint8_t[]){0,11,22,33,44},5);
 	if(op==0x98) { input[received++]=CRC_MODE; input[received++]=ACK; input[received++]=ACK; }
 	assert(input[consumed++]==0xa5);
 	handle_obk_frame();
 	assert(consumed==received && sent>=6 && output[0]==0x5a && output[1]==op);
 	assert(load_le16(output+2)==length && output[4+length]==status);
 	assert(output[5+length]==obk_crc8_sum(output,5+length));
-	if(op==1 || op==2) assert(sent==12 && !memcmp(output,output+6,6));
+	if((op==1 || op==2) && !status) assert(sent==12 && !memcmp(output,output+6,6));
 	if(op==0x98) assert(sent==1036 && !memcmp(output+9,&word,4) && output[1035]==EOT);
 }
 static void internal(void)
@@ -173,6 +176,17 @@ static void internal(void)
 	dispatch(0x98,ram,8,0,0);
 	dispatch(0x9f,&callback,4,0,0);
 	assert(jumped==1);
+#if PLATFORM_OPL1000A2 || PLATFORM_RDA5981
+	// Three-byte addressing must reject the whole download before the first sector.
+	uint32_t crossing[] = {0xfff000,8192};
+	flash_size=0x02000000;
+	dispatch(2,crossing,8,OBK_STATUS_ADDR_ERROR,0);
+	dispatch(0x91,crossing,8,OBK_STATUS_ADDR_ERROR,0);
+#ifndef NO_MINIZ_DECOMPRESSION
+	dispatch(0x97,crossing,8,OBK_STATUS_ADDR_ERROR,0);
+#endif
+	flash_size=SIZE;
+#endif
 	dispatch(2,addr,8,0,0);
 	dispatch(3,addr,8,0,4);
 	assert(load_le32(output+4)==word && !array[8196]);

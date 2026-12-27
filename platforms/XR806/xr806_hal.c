@@ -92,11 +92,6 @@ int uart_try_set_baud(uint32_t baud)
 	return polls != 0;
 }
 
-void uart_set_baud(uint32_t baud)
-{
-	(void)uart_try_set_baud(baud);
-}
-
 static void xr806_pad_func(uint32_t pin, uint32_t func)
 {
 	uint32_t reg = ((pin + 0x40050000) & 0xFFFFFFE0) + ((pin >> 5) * 4) + ((pin >> 1) & 0xC);

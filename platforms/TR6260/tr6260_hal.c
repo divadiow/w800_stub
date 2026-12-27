@@ -194,11 +194,6 @@ done:
 	return 1;
 }
 
-void uart_set_baud(uint32_t baud)
-{
-	(void)uart_try_set_baud(baud);
-}
-
 void uart_putc(uint8_t b)
 {
 	WRITE_REG32(UART0_BASE + 0x20, b);

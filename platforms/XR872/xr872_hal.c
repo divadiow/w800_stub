@@ -143,11 +143,6 @@ int uart_try_set_baud(uint32_t baud)
 	return loops != 0;
 }
 
-void uart_set_baud(uint32_t baud)
-{
-	(void)uart_try_set_baud(baud);
-}
-
 static void set_bits(uint32_t addr, uint32_t mask, uint32_t value)
 {
 	REG32(addr) = (REG32(addr) & ~mask) | value;

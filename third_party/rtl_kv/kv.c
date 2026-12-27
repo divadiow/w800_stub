@@ -65,22 +65,7 @@ int32_t rt_kv_set(const char* key, const void* val, int32_t len)
 	int written = lfs_file_write(&g_lfs, &file, val, len);
 	ret = lfs_file_close(&g_lfs, &file); /* also commits pending metadata */
 	if(written != len) return written < 0 ? written : LFS_ERR_IO;
-	if(ret < 0) return ret;
-
-	/* The underlying ROM program call has no useful completion status. */
-	ret = lfs_file_opencfg(&g_lfs, &file, path, LFS_O_RDONLY, &file_config);
-	if(ret < 0) return ret;
-	uint8_t check[64];
-	if(lfs_file_size(&g_lfs, &file) != len) ret = LFS_ERR_IO;
-	for(int32_t pos = 0; !ret && pos < len; pos += sizeof(check))
-	{
-		int n = len - pos;
-		if(n > (int)sizeof(check)) n = sizeof(check);
-		if(lfs_file_read(&g_lfs, &file, check, n) != n ||
-			memcmp(check, (const uint8_t*)val + pos, n)) ret = LFS_ERR_IO;
-	}
-	int closed = lfs_file_close(&g_lfs, &file);
-	return ret ? ret : closed;
+	return ret;
 }
 
 int32_t rt_kv_get(const char* key, void* buffer, int32_t len)

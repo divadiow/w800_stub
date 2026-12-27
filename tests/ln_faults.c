@@ -44,7 +44,6 @@ int8_t uart_getc_timeout(uint8_t* b, uint32_t loops)
 	*b = input[pos++];
 	return 1;
 }
-void uart_set_baud(uint32_t b) {}
 #if PLATFORM_LN8825
 int uart_try_set_baud(uint32_t baud) { return 0; }
 #endif

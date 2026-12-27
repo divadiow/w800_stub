@@ -109,11 +109,6 @@ int uart_try_set_baud(uint32_t baud)
 	return 1;
 }
 
-void uart_set_baud(uint32_t baud)
-{
-	(void)uart_try_set_baud(baud);
-}
-
 static void uart_init_gd(uint32_t uart)
 {
 	uint32_t gpioa = GD32_GPIOA;

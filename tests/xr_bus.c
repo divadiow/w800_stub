@@ -152,7 +152,6 @@ static void write32(uint32_t r, uint32_t value)
 }
 
 int uart_try_set_baud(uint32_t rate) { return rate != 0; }
-void uart_set_baud(uint32_t rate) { (void)rate; }
 int8_t uart_getc_timeout(uint8_t* b, uint32_t loops)
 {
 	(void)loops;

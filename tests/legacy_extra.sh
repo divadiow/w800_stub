@@ -28,7 +28,7 @@ for chip in LN882H LN8825 OPL1000A2 RDA5981 MT7697; do
         MT*)
             flags+=(-DPLATFORM_NO_XIP)
             sed -n '/^static uint32_t gXtalFreq/p; /^static uint16_t fraction_/p
-                    /^void uart_putc(/,/^void uart_set_baud(/p; /^void uart_set_baud(/,/^}/ { /^void uart_set_baud(/!p; }
+                    /^void uart_putc(/,/^int uart_try_set_baud(/p; /^int uart_try_set_baud(/,/^}/ { /^int uart_try_set_baud(/!p; }
                     /^static int controller_fault(/,/^}/p
                     /^uint8_t get_chip_data(/,/^int sha256_memory_hardware(/{ /^int sha256_memory_hardware(/!p; }
                     /^void enable_plls(/,/^}/p; /^void set_cpu_freq_192mhz(/,/^}/p' "$src"

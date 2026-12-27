@@ -68,11 +68,6 @@ int uart_try_set_baud(uint32_t baud)
 	return 1;
 }
 
-void uart_set_baud(uint32_t baud)
-{
-	(void)uart_try_set_baud(baud);
-}
-
 #ifndef MT_SPI_POLLS
 #define MT_SPI_POLLS 1000000U
 #define MT_WIP_POLLS 64000000U

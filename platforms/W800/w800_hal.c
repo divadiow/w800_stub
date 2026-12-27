@@ -96,11 +96,6 @@ int uart_try_set_baud(uint32_t baud)
 	return 1;
 }
 
-void uart_set_baud(uint32_t baud)
-{
-	(void)uart_try_set_baud(baud);
-}
-
 void uart_init(void)
 {
 	uart_set_baud(115200U);

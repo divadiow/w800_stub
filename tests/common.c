@@ -18,7 +18,6 @@ int8_t uart_getc_timeout(uint8_t* b, uint32_t loops)
 	*b = input[pos++];
 	return 1;
 }
-void uart_set_baud(uint32_t baud) {}
 #if PLATFORM_W800
 int uart_try_set_baud(uint32_t baud) { return baud != 0; }
 #endif

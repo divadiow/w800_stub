@@ -5,7 +5,7 @@
 uint8_t cmd_buf[BUF_SIZE];
 uint32_t flash_size, flash_id;
 static uint32_t speed;
-void uart_set_baud(uint32_t baud) { speed=baud; }
+int uart_try_set_baud(uint32_t baud) { speed=baud; return 1; }
 void hal_spi_cmd(uint8_t cmd);
 uint32_t hal_read_otp(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);
 int main(void)

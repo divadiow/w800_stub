@@ -174,10 +174,14 @@ extern uint8_t cmd_buf[BUF_SIZE];
 
 uint32_t flash_size_from_jedec(uint32_t id);
 
-void uart_set_baud(uint32_t baud);
 #if PLATFORM_LN8825 || PLATFORM_LN882H || PLATFORM_MT7697 || PLATFORM_W800 || PLATFORM_XR806 || PLATFORM_XR809 || PLATFORM_XR872 || PLATFORM_ECR6600 || PLATFORM_TR6260 || PLATFORM_GD32VW553
 int uart_try_set_baud(uint32_t baud);
+static inline void uart_set_baud(uint32_t baud)
+{
+	(void)uart_try_set_baud(baud);
+}
 #else
+void uart_set_baud(uint32_t baud);
 static inline int uart_try_set_baud(uint32_t baud)
 {
 	uart_set_baud(baud);
@@ -250,19 +254,9 @@ static inline void uart_write(const void* ptr, uint32_t len)
 	while(len--) uart_putc(*p++);
 }
 
-static inline int range_does_not_wrap(uint32_t addr, uint32_t len)
-{
-	return len != 0U && addr <= (UINT32_MAX - (len - 1U));
-}
-
 static inline int range_is_within(uint32_t addr, uint32_t len, uint32_t base, uint32_t size)
 {
 	return len && addr >= base && addr - base < size && len <= size - (addr - base);
-}
-
-static inline void uart_getc_inf(uint8_t* out)
-{
-	while(!uart_getc_timeout(out, 0xFFFFFFFF));
 }
 
 #endif

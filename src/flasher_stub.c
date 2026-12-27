@@ -35,7 +35,12 @@ static int flash_write_valid(uint32_t off, uint32_t len)
 #ifdef FLASH_WRITE_MIN_OFFSET
 	if(off < FLASH_WRITE_MIN_OFFSET) return 0;
 #endif
-	return !(off % FLASH_SECTOR_SIZE) && range_is_within(off, len, 0, flash_size);
+	uint32_t limit = flash_size;
+#if PLATFORM_OPL1000A2 || PLATFORM_RDA5981
+	// Reject a transfer crossing the 24-bit address limit before erasing any sector.
+	limit = MIN(limit, 1U << 24);
+#endif
+	return !(off % FLASH_SECTOR_SIZE) && range_is_within(off, len, 0, limit);
 }
 
 static void obk_ack(uint8_t type, uint8_t status)
@@ -66,8 +71,7 @@ static void obk_data_reply(uint8_t type, const uint8_t* data, uint16_t len, uint
 
 static void obk_send_flash_crc32(uint8_t type, uint32_t off, uint32_t len)
 {
-	if(!range_does_not_wrap(off, len) || !flash_size ||
-		off > flash_size || len > (flash_size - off))
+	if(!range_is_within(off, len, 0, flash_size))
 	{
 		obk_ack(type, OBK_STATUS_ADDR_ERROR);
 		return;
@@ -417,21 +421,13 @@ static int flash_program_checked(uint32_t off, const uint8_t* page)
 	return 1;
 }
 
-static int flash_writer_flush(flash_writer_t* flash)
-{
-	if(!flash->page_len) return 1;
-	memset(&flash->page[flash->page_len], 0xFF, FLASH_PAGE_SIZE - flash->page_len);
-	flash->page_len = 0U;
-	return flash_program_checked(flash->page_start, flash->page);
-}
-
 static int flash_writer_put_buffer(void* ctx, const uint8_t* buffer, uint32_t len)
 {
 	flash_writer_t* flash = (flash_writer_t*)ctx;
 	if(len > flash->expected_len - flash->written) return 0;
 
 	// In a partial final sector, retain bytes after the requested image. Only
-	// this sector needs staging. XMODEM uses at most the first 1024 cmd_buf bytes.
+	// this sector needs staging. Compressed input uses the first 1024 cmd_buf bytes.
 	uint32_t tail_start = flash->expected_len & ~(FLASH_SECTOR_SIZE - 1U);
 	while(len)
 	{
@@ -475,7 +471,11 @@ static int flash_writer_put_buffer(void* ctx, const uint8_t* buffer, uint32_t le
 		flash->written += chunk;
 		buffer += chunk;
 		len -= chunk;
-		if(flash->page_len == FLASH_PAGE_SIZE && !flash_writer_flush(flash)) return 0;
+		if(flash->page_len == FLASH_PAGE_SIZE)
+		{
+			if(!flash_program_checked(flash->page_start, flash->page)) return 0;
+			flash->page_len = 0;
+		}
 	}
 	return 1;
 }
@@ -486,7 +486,7 @@ static int xmodem_receive_compressed_flash(uint32_t off, uint32_t len)
 	xmodem_rx_stream_t stream = { .expected_block = 1U };
 	flash_writer_t flash = { .off = off, .expected_len = len };
 	if(!stub_miniz_inflate_raw(xmodem_rx_get_buffer, &stream, flash_writer_put_buffer, &flash, len)
-		|| !flash_writer_flush(&flash) || flash.written != len)
+		|| flash.written != len)
 	{
 		if(!stream.failed)
 		{
@@ -508,8 +508,7 @@ static int xmodem_receive_flash(uint32_t off, uint32_t len)
 	{
 		if(!xmodem_rx_next_packet(&stream, false)) return 0;
 		uint32_t chunk = MIN(len - flash.written, stream.data_len);
-		if(!flash_writer_put_buffer(&flash, xmodem_packet, chunk) ||
-			(flash.written == len && !flash_writer_flush(&flash)))
+		if(!flash_writer_put_buffer(&flash, xmodem_packet, chunk))
 		{
 			uart_putc(CAN);
 			uart_putc(CAN);
@@ -586,8 +585,7 @@ static void packet_receive_handle(uint8_t type, uint32_t off, uint32_t len)
 
 		if(type == OBK_CMD_FLASH_DOWNLOAD)
 		{
-			if(!flash_writer_put_buffer(&flash, cmd_buf + 1, data_len) ||
-				(data_len == remaining && !flash_writer_flush(&flash)))
+			if(!flash_writer_put_buffer(&flash, cmd_buf + 1, data_len))
 			{
 				obk_ack(type, OBK_STATUS_ERROR);
 				return;
@@ -798,11 +796,7 @@ static void handle_obk_frame(void)
 			if(!range_is_within(off, len, 0, flash_size)) { obk_ack(type, OBK_STATUS_ADDR_ERROR); return; }
 			uint8_t level = data_len >= 9U ? cmd_buf[8] : 5U;
 			obk_ack(type, OBK_STATUS_SUCCESS);
-#ifdef PLATFORM_NO_XIP
-			xmodem_send_compressed_memory(off, len, level);
-#else
 			xmodem_send_compressed_memory(FLASH_BASE + off, len, level);
-#endif
 #else
 			obk_ack(type, OBK_STATUS_NOT_SUPPORTED);
 #endif
@@ -833,11 +827,6 @@ static void handle_obk_frame(void)
 		}
 		case OBK_CMD_FLASH_CHIP_ERASE:
 		{
-			if(!flash_size)
-			{
-				obk_ack(type, OBK_STATUS_ERROR);
-				return;
-			}
 			uint32_t start = 0;
 #if PLATFORM_RDA5981
 			start = FLASH_SECTOR_SIZE; // Partition table restored and verified by HAL.
@@ -854,7 +843,6 @@ static void handle_obk_frame(void)
 		}
 		case OBK_CMD_READ_EFUSE:
 		{
-#if !PLATFORM_W800 && !PLATFORM_XR872 && !PLATFORM_XR809
 			int len = read_efuse();
 			if(len < 0) { obk_ack(type, OBK_STATUS_ERROR); return; }
 			if(!len)
@@ -863,9 +851,6 @@ static void handle_obk_frame(void)
 				return;
 			}
 			obk_data_reply(type, cmd_buf, len, OBK_STATUS_SUCCESS);
-#else
-			obk_ack(type, OBK_STATUS_NOT_SUPPORTED);
-#endif
 			break;
 		}
 		case OBK_CMD_READ_OTP:
