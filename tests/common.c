@@ -26,6 +26,7 @@ void flash_init(void) {}
 uint8_t get_chip_data(void) { return 4; }
 int stub_flash_read(void* p, uint32_t off, size_t len)
 {
+	assert(fail_program != -2 || pages != 2); // No mapped read after a reported HAL error.
 	if(fail_read && !--fail_read) return 0;
 	assert(off <= SIZE && len <= SIZE - off);
 	memcpy(p, flash + off, len);
@@ -43,6 +44,7 @@ int flash_program_page(uint32_t off, const uint8_t* p)
 {
 	assert(off >= BASE && off + 256 <= SIZE && !(off % 256));
 	if(++pages == fail_program) return 1; // Simulate a silent failure.
+	if(fail_program == -2 && pages == 2) return 0;
 	for(unsigned i = 0; i < 256; ++i) flash[off+i] &= p[i];
 	return 1;
 }
@@ -180,6 +182,17 @@ int main(void)
 	frame(data, 22400, 1);
 	frame(data+22400, 100, 0);
 	verify(22500, 1);
+	// An apparently valid retry with the same additive sum but swapped data
+	// must not be ACKed as the previously accepted frame.
+	command(2, BASE, 512);
+	frame(data, 256, 0);
+	uint8_t swapped[256];
+	memcpy(swapped, data, sizeof(swapped));
+	swapped[0] = data[1];
+	swapped[1] = data[0];
+	frame(swapped, 256, 1);
+	handle_obk_frame();
+	assert(tx == 18 && output[tx-2] == OBK_STATUS_CRC_ERROR && !erases);
 	const uint8_t cmds[] = {0x91, 2,
 #ifndef NO_MINIZ_DECOMPRESSION
 		0x97,
@@ -188,10 +201,10 @@ int main(void)
 	for(unsigned i = 0; i < sizeof(cmds); ++i)
 	{
 		uint8_t cmd = cmds[i];
-		for(int f = 1; f <= 3; ++f)
+		for(int f = 1; f <= 4; ++f)
 		{
 			command(cmd, BASE, sizeof(data));
-			if(f == 3) fail_program = 2;
+			if(f >= 3) fail_program = f == 3 ? 2 : -2;
 			else fail_erase = f;
 			if(cmd == 2) frame(data, 4096, 0);
 			else if(cmd == 0x91) transfer(data, sizeof(data), 1024);
@@ -200,7 +213,7 @@ int main(void)
 #endif
 			handle_obk_frame();
 			assert(cmd == 2 ? output[tx-2] == OBK_STATUS_ERROR : output[tx-1] == CAN);
-			assert(pages == (f == 3 ? 2 : 0));
+			assert(pages == (f >= 3 ? 2 : 0));
 		}
 		uint32_t invalid[][2] = {{0,4096},{BASE+1,4096},{BASE,0},{SIZE,1},{BASE,0xffffffffu}};
 		for(unsigned j = 0; j < 5; ++j)

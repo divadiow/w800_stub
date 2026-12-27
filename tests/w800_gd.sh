@@ -9,5 +9,5 @@ sed -n '/^static int gd32_fmc_wait_ready(/,/^int sha256_memory_hardware(/{ /^int
     platforms/GD32VW553/gd32vw553_hal.c >"$t/gd_flash.inc"
 "${cc[@]}" -DPLATFORM_GD32VW553=1 tests/gd_flash.c -o "$t/gd_flash"
 "$t/gd_flash"
-"${cc[@]}" -DPLATFORM_W800=1 tests/w800_flash.c platforms/hal_generic.c -o "$t/w800_flash"
+"${cc[@]}" -fno-pie -no-pie -DPLATFORM_W800=1 tests/w800_flash.c platforms/hal_generic.c -o "$t/w800_flash"
 "$t/w800_flash"

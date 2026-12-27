@@ -8,6 +8,14 @@ cc=(${HOST_CC:-gcc} -std=gnu2x -O2 -Isrc -Ithird_party -Ithird_party/miniz -I"$t
 "${cc[@]}" -DLFS_NO_MALLOC tests/kv.c third_party/rtl_kv/kv.c third_party/littlefs/{lfs,lfs_util}.c -o "$t/kv"
 "$t/kv"
 
+for mode in full LIGHT_MEMCPY LIGHT_MEMSET both; do
+    flags=()
+    [[ $mode == LIGHT_MEMCPY || $mode == both ]] && flags+=(-DLIGHT_MEMCPY)
+    [[ $mode == LIGHT_MEMSET || $mode == both ]] && flags+=(-DLIGHT_MEMSET)
+    "${cc[@]}" -fno-builtin "${flags[@]}" tests/libc.c -o "$t/libc"
+    "$t/libc"
+done
+
 rda=platforms/RDA5981/rda5981_hal.c
 sed -n '/^#define CRC_CHUNK/p; /^int crc32_memory(/,/^}/p' "$rda" >"$t/rda_extract.inc"
 "${cc[@]}" -fno-pie -no-pie -Wno-int-to-pointer-cast -Wno-pointer-to-int-cast tests/rda.c -o "$t/rda"
@@ -85,7 +93,7 @@ sed -n '/^#define OTP_LMAP_LEN/p; /^#define LOGICAL_MAP_SECTION_LEN/p; /^#define
         /^#define OTP_GET_LTYP/p; /^#define OTP_LBASE_EFUSE/p' platforms/RTL8720E/rtl8720e_hal.h >"$t/map.inc"
 sed -n '/^static int OTP_Read32(/,/^}/p; /^int OTP_LogicalMap_Read(/,/^}/p;
         /^int read_efuse(/,/^}/p' platforms/RTL8720E/rtl8720e_hal.c | sed 's/int read_efuse(/int read_map(/' >>"$t/map.inc"
-sed -n '/^int read_efuse(/,/^}/p; /^int read_factory_mac(/,/^}/p' platforms/RTL8710C/rtl8710c_hal.c >"$t/rtl.inc"
+sed -n '/^int read_efuse(/,/^}/p; /^int read_factory_mac(/,/^}/p; /^uint8_t get_chip_data(/,/^}/p' platforms/RTL8710C/rtl8710c_hal.c >"$t/rtl.inc"
 "${cc[@]}" tests/drivers.c -o "$t/drivers"
 "$t/drivers"
 

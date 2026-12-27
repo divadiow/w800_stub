@@ -66,7 +66,7 @@ void* memset(void* dest, int value, size_t len)
 			len--;
 		}
 
-		alias_u32 word = (alias_u32)value * 0x01010101U;
+		alias_u32 word = (alias_u32)(unsigned char)value * 0x01010101U;
 		alias_u32* out32 = (alias_u32*)(void*)out;
 		while(len >= 16U)
 		{

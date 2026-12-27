@@ -134,6 +134,18 @@ for cmd in (0x91, 0x97):
     if cmd not in cmds:
         assert command(cmd, region(base, 1)) == reply(cmd, status=0x10)
         continue
+    # After a valid last block, a block with a new payload and a valid
+    # recalculated CRC cannot stand in for the original retransmission.
+    raw = image[:42]
+    first = (zlib.compress(raw)[2:-4] if cmd == 0x97 else raw).ljust(128, b'\xff')
+    retry = bytes([first[0] ^ 1]) + first[1:]
+    wire = command(cmd, region(base, len(raw)), packet(1, first) + packet(1, retry) + eot, written=raw)
+    assert wire == reply(cmd) + b'C' + ack + can
+    # A corrupted retransmission can still be corrected without a second write.
+    bad = bytearray(packet(1, first))
+    bad[-1] ^= 1
+    wire = command(cmd, region(base, len(raw)), packet(1, first) + bad + packet(1, first) + eot, written=raw)
+    assert wire == reply(cmd) + b'C' + ack + nak + ack + ack
     flash_write(cmd, image[:123], (128,), 0)
     flash_write(cmd, image[:1019], (1024,), 0)
     flash_write(cmd, image[:65537], (128,), 6)

@@ -343,6 +343,8 @@ static int xmodem_rx_next_packet(xmodem_rx_stream_t* stream, bool finishing)
 		}
 		if(stream->data_len && block_no == (uint8_t)(stream->expected_block - 1U))
 		{
+			// A different, independently valid block is not a lost-ACK retry.
+			if(block_size != stream->data_len || received_crc != stream->previous_crc) goto fail;
 			uart_putc(ACK);
 			continue;
 		}
@@ -350,6 +352,7 @@ static int xmodem_rx_next_packet(xmodem_rx_stream_t* stream, bool finishing)
 		stream->expected_block++;
 		stream->data_pos = 0U;
 		stream->data_len = block_size;
+		stream->previous_crc = received_crc;
 		stream->pending_ack = 1U;
 		return 1;
 	}
@@ -480,7 +483,7 @@ static int flash_writer_put_buffer(void* ctx, const uint8_t* buffer, uint32_t le
 #ifndef NO_MINIZ_DECOMPRESSION
 static int xmodem_receive_compressed_flash(uint32_t off, uint32_t len)
 {
-	xmodem_rx_stream_t stream = { 0U, 0U, 1U, 0U, 0U, 0U };
+	xmodem_rx_stream_t stream = { .expected_block = 1U };
 	flash_writer_t flash = { .off = off, .expected_len = len };
 	if(!stub_miniz_inflate_raw(xmodem_rx_get_buffer, &stream, flash_writer_put_buffer, &flash, len)
 		|| !flash_writer_flush(&flash) || flash.written != len)
@@ -521,7 +524,7 @@ static void packet_receive_handle(uint8_t type, uint32_t off, uint32_t len)
 	flash_writer_t flash = { .off = off, .expected_len = len };
 	uint32_t remaining = len;
 	uint32_t last_frame_len = 0;
-	uint8_t last_sum = 0;
+	uint32_t last_crc = 0;
 
 	while(remaining > 0)
 	{
@@ -543,6 +546,9 @@ static void packet_receive_handle(uint8_t type, uint32_t off, uint32_t len)
 			return;
 		}
 
+		// The wire checksum is additive. Keep a separate running CRC so that
+		// byte permutations in an otherwise valid retry cannot pass as duplicates.
+		uint32_t payload_crc = UINT32_MAX;
 		uint8_t flag, crc_recv, payload_sum = 0;
 		if(!uart_getc_timeout(&flag, RX_WAIT_LOOPS)) return;
 		bool retry = flag == 0x01 && last_frame_len;
@@ -551,6 +557,7 @@ static void packet_receive_handle(uint8_t type, uint32_t off, uint32_t len)
 			uint8_t b;
 			if(!uart_getc_timeout(&b, RX_WAIT_LOOPS)) return;
 			payload_sum += b;
+			payload_crc = crc32_update_wire(payload_crc, b);
 			// A large retransmission must not replace the buffered final sector.
 			if(!retry) cmd_buf[i] = b;
 		}
@@ -569,13 +576,13 @@ static void packet_receive_handle(uint8_t type, uint32_t off, uint32_t len)
 		if(retry)
 		{
 			if(data_len != last_frame_len) { obk_ack(type, OBK_STATUS_LEN_ERROR); return; }
-			if(payload_sum != last_sum) { obk_ack(type, OBK_STATUS_CRC_ERROR); return; }
+			if(payload_crc != last_crc) { obk_ack(type, OBK_STATUS_CRC_ERROR); return; }
 			obk_ack(type, OBK_STATUS_SUCCESS);
 			continue;
 		}
 		if(data_len > remaining) { obk_ack(type, OBK_STATUS_LEN_ERROR); return; }
 		last_frame_len = data_len;
-		last_sum = payload_sum;
+		last_crc = payload_crc;
 
 		if(type == OBK_CMD_FLASH_DOWNLOAD)
 		{

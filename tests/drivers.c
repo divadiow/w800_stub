@@ -28,6 +28,8 @@ static struct { __typeof__(&efuse_read) hal_efuse_read, hal_sec_efuse_read; }
 	hal_efuse_stubs = {efuse_read, efuse_read};
 #define EFUSE_CTRL_SETTING 0
 #define LDO_OUT_DEFAULT_VOLT 0
+#define READ_REG32(addr) 0x157U
+#define WRITE_REG32(addr, value) do { uint32_t tmp = (value); memcpy((addr), &tmp, sizeof(tmp)); } while(0)
 #include "rtl.inc"
 
 int main(void)
@@ -53,6 +55,10 @@ int main(void)
 	fail = -1;
 	assert(read_map() == 1024 && !memcmp(cmd_buf, "abcd", 4));
 	uint8_t mac[6];
+	assert(get_chip_data() == 12 && cmd_buf[4] == 0xf8);
+	fail = 0x1f8;
+	assert(!get_chip_data());
+	fail = -1;
 	assert(read_efuse() == 512 && read_factory_mac(mac));
 	for(fail = 0; fail < 512; ++fail) assert(read_efuse() < 0);
 	for(fail = 0x27; fail < 0x2d; ++fail) assert(read_factory_mac(mac) < 0);

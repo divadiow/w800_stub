@@ -153,6 +153,7 @@ typedef struct
 	uint8_t started;
 	uint8_t pending_ack;
 	uint8_t failed;
+	uint16_t previous_crc;
 } xmodem_rx_stream_t;
 
 typedef struct
