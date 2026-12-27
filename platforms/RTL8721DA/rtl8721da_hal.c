@@ -36,72 +36,52 @@ struct lfs_config g_nor_lfs_cfg = {
 	.block_cycles = 100,
 };
 
+static int lfs_nor_valid(const struct lfs_config* c, lfs_block_t block, lfs_off_t off, lfs_size_t size)
+{
+	return c->block_size == FLASH_SECTOR_SIZE && block < c->block_count &&
+		block < LFS_FLASH_SIZE / FLASH_SECTOR_SIZE &&
+		off < c->block_size && size <= c->block_size - off;
+}
+
 int lfs_nor_read(const struct lfs_config* c, lfs_block_t block, lfs_off_t off, void* buffer, lfs_size_t size)
 {
-	if(size == 0)
-	{
-		return LFS_ERR_OK;
-	}
-
-	memcpy(buffer, (void*)LFS_FLASH_BASE_ADDR + c->block_size * block + off, size);
-
+	if(!size) return LFS_ERR_OK;
+	if(!lfs_nor_valid(c, block, off, size)) return LFS_ERR_IO;
+	memcpy(buffer, (const void*)(LFS_FLASH_BASE_ADDR + c->block_size * block + off), size);
 	return LFS_ERR_OK;
 }
 
 int FLASH_WriteStream(uint32_t address, uint32_t len, uint8_t* pbuf)
 {
-	uint32_t page_begin = address & (~0xff);
-	uint32_t page_end = (address + len - 1) & (~0xff);
-	uint32_t page_cnt = ((page_end - page_begin) >> 8) + 1;
-
-	uint32_t addr_begin = address;
-	uint32_t addr_end = (page_cnt == 1) ? (address + len) : (page_begin + 0x100);
-	uint32_t size = addr_end - addr_begin;
-
-	while(page_cnt)
+	if(!len) return 1;
+	if(!range_is_within(address, len, 0, flash_size)) return 0;
+	uint32_t pos = 0;
+	while(pos < len)
 	{
-		FLASH_TxData(addr_begin, size, pbuf);
-		pbuf += size;
-
-		page_cnt--;
-		addr_begin = addr_end;
-		addr_end = (page_cnt == 1) ? (address + len) : (addr_begin + 0x100);
-		size = addr_end - addr_begin;
+		uint32_t room = FLASH_PAGE_SIZE - (address + pos) % FLASH_PAGE_SIZE;
+		uint32_t n = MIN(len - pos, room);
+		FLASH_TxData(address + pos, n, pbuf + pos);
+		pos += n;
 	}
-
 	DCache_Invalidate(FLASH_BASE + address, len);
-
-	return 1;
+	// The ROM supplies no completion status. Compare after cache invalidation.
+	return !memcmp((const void*)(FLASH_BASE + address), pbuf, len);
 }
 
 int lfs_nor_prog(const struct lfs_config* c, lfs_block_t block, lfs_off_t off, const void* buffer, lfs_size_t size)
 {
-	if(size == 0)
-	{
-		return LFS_ERR_OK;
-	}
-
-	if((off + size) > c->block_size)
-	{
-		return LFS_ERR_IO;
-	}
-
-	FLASH_WriteStream((LFS_FLASH_BASE_ADDR - FLASH_BASE) + c->block_size * block + off, size, (uint8_t*)buffer);
-
-	return LFS_ERR_OK;
+	if(!size) return LFS_ERR_OK;
+	if(!lfs_nor_valid(c, block, off, size)) return LFS_ERR_IO;
+	uint32_t addr = LFS_FLASH_BASE_ADDR - FLASH_BASE + c->block_size * block + off;
+	return FLASH_WriteStream(addr, size, (uint8_t*)buffer) ? LFS_ERR_OK : LFS_ERR_IO;
 }
 
 int lfs_nor_erase(const struct lfs_config* c, lfs_block_t block)
 {
-	if(c->block_size != 0x1000)
-	{
-		return LFS_ERR_IO;
-	}
-
-	FLASH_Erase(EraseSector, (LFS_FLASH_BASE_ADDR - FLASH_BASE) + c->block_size * block);
-	DCache_Invalidate(FLASH_BASE + LFS_FLASH_BASE_ADDR - FLASH_BASE + c->block_size * block, 0x1000);
-
-	return LFS_ERR_OK;
+	if(!lfs_nor_valid(c, block, 0, FLASH_SECTOR_SIZE)) return LFS_ERR_IO;
+	uint32_t addr = LFS_FLASH_BASE_ADDR + c->block_size * block;
+	if(!flash_erase_range(addr - FLASH_BASE, FLASH_SECTOR_SIZE)) return LFS_ERR_IO;
+	return buffer_is_erased((const uint8_t*)addr, FLASH_SECTOR_SIZE) ? LFS_ERR_OK : LFS_ERR_IO;
 }
 
 int lfs_diskio_sync(const struct lfs_config* c)
@@ -154,6 +134,7 @@ void flash_init(void)
 
 int flash_program_page(uint32_t off, const uint8_t* data)
 {
+	if(off % FLASH_PAGE_SIZE || !range_is_within(off, FLASH_PAGE_SIZE, 0, flash_size)) return 0;
 	FLASH_TxData(off, FLASH_PAGE_SIZE, (uint8_t*)data);
 	DCache_Invalidate(FLASH_BASE + off, FLASH_PAGE_SIZE);
 	WATCHDOG_REFRESH();
@@ -162,10 +143,8 @@ int flash_program_page(uint32_t off, const uint8_t* data)
 
 int flash_erase_range(uint32_t src, uint32_t len)
 {
-	if((src & 0x3) != 0)
-		return 0;
-	if(len == 0)
-		return 0;
+	if(src % FLASH_SECTOR_SIZE || len % FLASH_SECTOR_SIZE ||
+		!range_is_within(src, len, 0, flash_size)) return 0;
 
 	uint32_t cur = src;
 	uint32_t end = src + len;

@@ -121,8 +121,8 @@ void flash_init(void)
 
 int FLASH_WriteStream(uint32_t address, uint32_t len, const uint8_t* data)
 {
-	// Check address: 4byte aligned & page(256bytes) aligned
 	if(!len) return 1;
+	if(!range_is_within(address, len, 0, flash_size)) return 0;
 	uint32_t page_begin = address & (~0xff);
 	uint32_t page_end = (address + len - 1U) & (~0xff);
 	uint32_t page_cnt = ((page_end - page_begin) >> 8) + 1;
@@ -146,7 +146,7 @@ int FLASH_WriteStream(uint32_t address, uint32_t len, const uint8_t* data)
 			read_word = REG32(FLASH_BASE + addr_begin - offset_to_align);
 			for(i = offset_to_align; i < 4; i++)
 			{
-				read_word = (read_word & (~(0xff << (8 * i)))) | ((*buffer) << (8 * i));
+				read_word = (read_word & (~(0xffU << (8 * i)))) | ((uint32_t)*buffer << (8 * i));
 				size--;
 				buffer++;
 				if(size == 0)
@@ -179,7 +179,7 @@ int FLASH_WriteStream(uint32_t address, uint32_t len, const uint8_t* data)
 			read_word = REG32(FLASH_BASE + addr_begin);
 			for(i = 0; i < size; i++)
 			{
-				read_word = (read_word & (~(0xff << (8 * i)))) | ((*buffer) << (8 * i));
+				read_word = (read_word & (~(0xffU << (8 * i)))) | ((uint32_t)*buffer << (8 * i));
 				buffer++;
 			}
 			FLASH_TxData12B(addr_begin, 4, (uint8_t*)&read_word);
@@ -198,17 +198,14 @@ int FLASH_WriteStream(uint32_t address, uint32_t len, const uint8_t* data)
 
 int flash_program_page(uint32_t off, const uint8_t* data)
 {
-	FLASH_WriteStream(off, FLASH_PAGE_SIZE, data);
-	Cache_Flush();
-	return 1;
+	if(off % FLASH_PAGE_SIZE || !range_is_within(off, FLASH_PAGE_SIZE, 0, flash_size)) return 0;
+	return FLASH_WriteStream(off, FLASH_PAGE_SIZE, data);
 }
 
 int flash_erase_range(uint32_t src, uint32_t len)
 {
-	if((src & 0x3) != 0)
-		return 0;
-	if(len == 0)
-		return 0;
+	if(src % FLASH_SECTOR_SIZE || len % FLASH_SECTOR_SIZE ||
+		!range_is_within(src, len, 0, flash_size)) return 0;
 
 	uint32_t cur = src;
 	uint32_t end = src + len;

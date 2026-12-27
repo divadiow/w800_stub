@@ -203,6 +203,7 @@ void flash_init(void)
 
 int flash_program_page(uint32_t off, const uint8_t* data)
 {
+	if(off % FLASH_PAGE_SIZE || !range_is_within(off, FLASH_PAGE_SIZE, 0, flash_size)) return 0;
 	hal_flash_stubs.hal_flash_page_program(&hal_spic_adaptor, FLASH_PAGE_SIZE, off, (uint8_t*)data);
 	dcache_invalidate_by_addr((void*)(FLASH_BASE + off), FLASH_PAGE_SIZE);
 	return 1;
@@ -210,10 +211,8 @@ int flash_program_page(uint32_t off, const uint8_t* data)
 
 int flash_erase_range(uint32_t src, uint32_t len)
 {
-	if((src & 0x3) != 0)
-		return 0;
-	if(len == 0)
-		return 0;
+	if(src % FLASH_SECTOR_SIZE || len % FLASH_SECTOR_SIZE ||
+		!range_is_within(src, len, 0, flash_size)) return 0;
 
 	uint32_t cur = src;
 	uint32_t end = src + len;
