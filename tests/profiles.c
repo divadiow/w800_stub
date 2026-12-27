@@ -38,7 +38,7 @@ static void test_jump(void) { ++jumped; }
 void boot_from_flash(void) { ++rebooted; }
 void flash_init(void) {}
 void uart_set_baud(uint32_t baud) { baud_rate = baud; }
-#if PLATFORM_LN8825 || PLATFORM_LN882H || PLATFORM_MT7697 || PLATFORM_W800 || PLATFORM_XR806 || PLATFORM_XR809 || PLATFORM_XR872
+#if PLATFORM_LN8825 || PLATFORM_LN882H || PLATFORM_MT7697 || PLATFORM_W800 || PLATFORM_XR806 || PLATFORM_XR809 || PLATFORM_XR872 || PLATFORM_ECR6600 || PLATFORM_TR6260
 int uart_try_set_baud(uint32_t baud) { uart_set_baud(baud); return 1; }
 #endif
 void uart_putc(uint8_t c) { assert(sent < sizeof(output)); output[sent++] = c; }

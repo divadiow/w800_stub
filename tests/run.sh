@@ -126,6 +126,7 @@ sed -n '/^static uint32_t gXtalFreq/p; /^static uint16_t fraction_/p;
 "$t/mt"
 
 bash tests/ln_faults.sh
+bash tests/nds_extra.sh
 bash tests/w800_gd.sh
 bash tests/build.sh
 bash tests/profiles.sh

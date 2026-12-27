@@ -177,10 +177,14 @@ int8_t uart_getc_timeout(uint8_t* out, uint32_t loops)
 	return 0;
 }
 
-void uart_set_baud(uint32_t baud)
+int uart_try_set_baud(uint32_t baud)
 {
 	uint32_t uclk = 80000000;
 	uint32_t value = REG32(UARTC_LCR_REG);
+
+	// Bound the product in the divisor search. DLL and DLM hold 16 bits.
+	if(baud < (uclk + 32U * 65535U - 1U) / (32U * 65535U) || baud > uclk)
+		return 0;
 
 	uint32_t bestOsc = 0;
 	uint32_t bestDiv = 0;
@@ -201,12 +205,12 @@ void uart_set_baud(uint32_t baud)
 		for(int32_t d = -1; d <= 1; d++)
 		{
 			uint32_t testDiv = div + d;
-			if(testDiv == 0) continue;
+			if(testDiv == 0 || testDiv > 65535U) continue;
 
 			uint32_t actual = uclk / (osc * testDiv);
 			uint32_t err = (actual > baud) ? actual - baud : baud - actual;
 
-			if(err * 100 < baud * 5)
+			if(err <= (baud - 1U) / 20U)
 			{
 				bestOsc = osc;
 				bestDiv = testDiv;
@@ -216,11 +220,18 @@ void uart_set_baud(uint32_t baud)
 	}
 
 done:
+	if(!bestDiv) return 0;
 	WRITE_REG32(UARTC_OSCR_REG, bestOsc);
 	WRITE_REG32(UARTC_LCR_REG, value | 0x80);
 	WRITE_REG32(UARTC_DLL_REG, bestDiv & 0xff);
 	WRITE_REG32(UARTC_DLM_REG, (bestDiv >> 8) & 0xff);
 	WRITE_REG32(UARTC_LCR_REG, value & ~0x80);
+	return 1;
+}
+
+void uart_set_baud(uint32_t baud)
+{
+	(void)uart_try_set_baud(baud);
 }
 
 void nds32_dcache_invalidate(void)

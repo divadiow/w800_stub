@@ -147,12 +147,16 @@ static int spi_otp_read_region(uint32_t cmd, uint32_t addr, uint32_t len, uint8_
 	return 0;
 }
 
-void uart_set_baud(uint32_t baud)
+int uart_try_set_baud(uint32_t baud)
 {
 	uint32_t uclk;
 	uint32_t value = READ_REG32(UART0_BASE + 0x2c);
 
 	uclk = 40000000;
+
+	// Bound the product in the divisor search. DLL and DLM hold 16 bits.
+	if(baud < (uclk + 32U * 65535U - 1U) / (32U * 65535U) || baud > uclk)
+		return 0;
 
 	uint32_t bestOsc = 0;
 	uint32_t bestDiv = 0;
@@ -166,12 +170,12 @@ void uart_set_baud(uint32_t baud)
 		for(int32_t d = -1; d <= 1; d++)
 		{
 			uint32_t testDiv = div + d;
-			if(testDiv == 0) continue;
+			if(testDiv == 0 || testDiv > 65535U) continue;
 
 			uint32_t actual = uclk / (osc * testDiv);
 			uint32_t err = (actual > baud) ? actual - baud : baud - actual;
 
-			if(err * 100 < baud * 5)
+			if(err <= (baud - 1U) / 20U)
 			{
 				bestOsc = osc;
 				bestDiv = testDiv;
@@ -181,11 +185,18 @@ void uart_set_baud(uint32_t baud)
 	}
 
 done:
+	if(!bestDiv) return 0;
 	WRITE_REG32(UART0_BASE + 0x14, bestOsc);
 	WRITE_REG32(UART0_BASE + 0x2c, value | 0x80);
 	WRITE_REG32(UART0_BASE + 0x20, bestDiv & 0xff);
 	WRITE_REG32(UART0_BASE + 0x24, (bestDiv >> 8) & 0xff);
 	WRITE_REG32(UART0_BASE + 0x2c, value & ~0x80);
+	return 1;
+}
+
+void uart_set_baud(uint32_t baud)
+{
+	(void)uart_try_set_baud(baud);
 }
 
 void uart_putc(uint8_t b)
