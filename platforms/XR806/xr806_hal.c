@@ -24,31 +24,71 @@ void uart_putc(uint8_t c)
 // Keep the host's handoff baud until BAUD_CHANGE. APBS changes only on request.
 void uart_init(void) {}
 
+static uint32_t baud_divisor(uint32_t hz, uint32_t baud)
+{
+	if(!baud || baud > hz / 16U) return 0;
+	uint32_t div = (hz + baud * 8U) / (baud * 16U);
+	if(!div || div > 65535U) return 0;
+	uint32_t actual = hz / (div * 16U);
+	uint32_t error = actual > baud ? actual - baud : baud - actual;
+	return error <= baud / 33U ? div : 0;
+}
+
 int uart_try_set_baud(uint32_t baud)
 {
+	// BROM 0x3316 computes APBS from the current source and both dividers.
 	uint32_t dev = READ_REG32(XR_PRCM_DEV_CLK_CTRL);
-	if(!(READ_REG32(XR_PRCM_SYS_PLL_CTRL) & (1U << 31))) return 0;
 	uint32_t m = ((dev >> 8) & 7U) + 4U;
 	uint32_t n = (dev & 15U) + 1U;
-	uint32_t devclk = XR_SYS_PLL_CLOCK / (m * n);
-	if(!baud || baud > devclk / 16U) return 0;
-	uint32_t div = (devclk + baud * 8U) / (baud * 16U);
-	if(!div || div > 65535U) return 0;
+	uint32_t devclk = (READ_REG32(XR_PRCM_SYS_PLL_CTRL) & (1U << 31)) ?
+		XR_SYS_PLL_CLOCK / (m * n) : 0;
+	uint32_t old = READ_REG32(XR_CCM_APBS_CLKCFG), clock = old;
+	uint32_t source = (old >> 24) & 3U;
+	uint32_t hz = source == 1 ? devclk : 0;
+	if(!source)
+	{
+		// Oscillator measurement saved by the BROM above this image's stack.
+		hz = READ_REG32(0x252008U);
+		if(hz != 24000000U && hz != 26000000U && hz != 40000000U && hz != 52000000U)
+			hz = 0;
+	}
+	hz >>= (old >> 16) & 3U;
+	uint32_t div = baud_divisor(hz / ((old & 15U) + 1U), baud);
+	if(!div)
+	{
+		div = baud_divisor(devclk, baud);
+		if(!div) return 0;
+		clock = (old & ~0x0303000fU) | XR_APBS_SRC_DEVCLK;
+	}
 	for(uint32_t polls = 1000000; !(UART0->LINE_STATUS & BIT(6)); )
 		if(!--polls) return 0;
-	WRITE_REG32(XR_CCM_APBS_CLKCFG, XR_APBS_SRC_DEVCLK);
-	for(uint32_t polls = 1000000; READ_REG32(XR_CCM_APBS_CLKCFG) != XR_APBS_SRC_DEVCLK; )
-		if(!--polls) return 0;
-	UART0->HALT |= XR_UART_HALT_TX_EN;
-	UART0->HALT |= XR_UART_CHANGE_BUSY;
-	UART0->LINE_CTRL |= XR_UART_DLAB;
+	uint32_t halt = UART0->HALT, line = UART0->LINE_CTRL;
+	if((line & XR_UART_DLAB) || (halt & (XR_UART_HALT_TX_EN | XR_UART_CHANGE_BUSY | XR_UART_CHANGE_UPD))) return 0;
+	if(clock != old)
+	{
+		WRITE_REG32(XR_CCM_APBS_CLKCFG, clock);
+		if(READ_REG32(XR_CCM_APBS_CLKCFG) != clock)
+		{
+			WRITE_REG32(XR_CCM_APBS_CLKCFG, old);
+			return 0;
+		}
+	}
+	UART0->HALT = halt | XR_UART_HALT_TX_EN | XR_UART_CHANGE_BUSY;
+	UART0->LINE_CTRL = line | XR_UART_DLAB;
+	if(!(UART0->LINE_CTRL & XR_UART_DLAB))
+	{
+		UART0->HALT = halt;
+		WRITE_REG32(XR_CCM_APBS_CLKCFG, old);
+		return 0;
+	}
 	UART0->RBR_THR_DLL.DIV_LOW = div & 0xffU;
 	UART0->DLH_IER.DIV_HIGH = div >> 8;
-	UART0->LINE_CTRL &= ~XR_UART_DLAB;
+	UART0->LINE_CTRL = line;
 	UART0->HALT |= XR_UART_CHANGE_UPD;
 	uint32_t polls = 1000000;
 	while((UART0->HALT & XR_UART_CHANGE_UPD) && --polls) {}
-	UART0->HALT &= ~(XR_UART_CHANGE_BUSY | XR_UART_HALT_TX_EN);
+	UART0->HALT = halt;
+	if(!polls) WRITE_REG32(XR_CCM_APBS_CLKCFG, old);
 	return polls != 0;
 }
 

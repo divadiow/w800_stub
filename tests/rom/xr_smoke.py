@@ -1,0 +1,274 @@
+"""Run a built XR stub in Unicorn with scripted UART and a RAM-backed SPI model.
+
+Use the gzip artifact made by the repository Makefile. Supply the reference
+ROM for XR806 or XR809. No ROM is required for XR872. This checks the CPU
+path and register requests only. It cannot test electrical timing or real pads.
+
+    python3 tests/rom/xr_smoke.py XR809 build/XR809/XR809_Stub.bin --rom XR809.bin
+    python3 tests/rom/xr_smoke.py XR872 build/XR872/XR872_Stub.bin --xmodem
+"""
+import argparse
+import binascii
+import gzip
+import hashlib
+import struct
+import zlib
+from collections import deque
+from pathlib import Path
+
+from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB, UC_MODE_MCLASS, UC_PROT_READ, UC_PROT_EXEC
+from unicorn import UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE
+from unicorn.arm_const import UC_ARM_REG_PC, UC_ARM_REG_SP
+
+ROM_HASH = {
+    'XR806': 'da4cb535c26870342d484c8ce4dd10c75f4b1635bc6dc44d2035570bd414d366',
+    'XR809': '646ce060e9192af5cefdc1bf8672194602ea2fce1b7890a0c748325e9ea2b22a',
+}
+SPI, UART, PACKAGE = 0x40005000, 0x40040C00, 0x40040214
+MODE, PULL, MAP = 0x40050024, 0x40050040, 0x4000A044
+ID = bytes.fromhex('ef4015')
+
+
+def check(condition, message):
+    if not condition:
+        raise AssertionError(message)
+
+
+def wire(op, data=b'', status=None):
+    magic = 0xA5 if status is None else 0x5A
+    msg = struct.pack('<BBH', magic, op, len(data)) + data
+    if status is not None:
+        msg += bytes([status])
+    return msg + bytes([sum(msg) & 255])
+
+
+def fake_flash(off, size):
+    return bytes((i ^ (i >> 8) ^ (i >> 16)) & 255 for i in range(off, off + size))
+
+
+def run(chip, image, rom, package, minimal, xmodem):
+    v1 = chip == 'XR809'
+    base = 0x10000 if v1 else 0x201000
+    top = 0x50000 if v1 else 0x240000
+    entry = base + (0x101 if v1 else 1)
+    if v1:
+        check(struct.unpack_from('<II', image) == (top, entry), 'incorrect vector table')
+    cpu = Uc(UC_ARCH_ARM, UC_MODE_THUMB | UC_MODE_MCLASS)
+    if rom:
+        cpu.mem_map(0, len(rom), UC_PROT_READ | UC_PROT_EXEC)
+        cpu.mem_write(0, rom)
+    cpu.mem_map(base, top - base)
+    cpu.mem_write(base, b'\xA5' * (top - base))
+    cpu.mem_write(base, image)
+    cpu.mem_map(0x40000000, 0x51000)
+    cpu.mem_map(0xE000E000, 4096)
+
+    def rd(addr):
+        return int.from_bytes(cpu.mem_read(addr, 4), 'little')
+
+    def wr(addr, value):
+        cpu.mem_write(addr, struct.pack('<I', value))
+
+    if v1:
+        cpu.mem_map(0x7E000, 4096)
+        wr(0x7E090, 24000000)
+    if chip == 'XR806':
+        cpu.mem_map(0x252000, 4096)
+        wr(0x252008, 24000000 if package else 0)
+    wr(PACKAGE, package)
+    wr(0x4004000C, 3 if v1 else 2)
+    wr(0x40040020, 1 << 31)
+    wr(0x40040034, 9)
+    wr(UART + 0x0C, 3)
+    wr(MODE, 0x22)  # UART0 PB0/1
+    wr(MAP, 1 if package & 2 else 0)
+    inbound, expected = deque(), bytearray()
+    offset, length = 0x12FAD, 1153
+    span = struct.pack('<II', offset, length)
+    data = fake_flash(offset, length)
+    product = struct.pack('<II', zlib.crc32(chip.encode()), package)
+
+    def request(op, args=b'', reply=b'', status=0):
+        inbound.extend(wire(op, args))
+        expected.extend(wire(op, reply, status))
+
+    request(0)
+    cmds = [0, 1, 2, 3, 4, 5, 7] + ([9] if rom else [])
+    cmds += [0x20, 0x21, 0x22, 0x8F, 0x90, 0x91, 0x92]
+    if not minimal:
+        cmds += [0x96, 0x97]
+    cmds += [0x98] + ([0x99] if chip == 'XR806' else []) + [0x9A, 0x9F, 0xFF]
+    request(0xFF, reply=bytes(cmds))
+    request(0x20, reply=product)
+    request(0x90, reply=ID + b'\0')
+    request(0x03, span, data[:1024])
+    expected.extend(wire(0x03, data[1024:], 0))
+    request(0x8F, span, struct.pack('<I', zlib.crc32(data)))
+    if chip in ROM_HASH:
+        request(0x09, span, hashlib.sha256(data).digest())
+    # A partial-sector update crossing one page boundary. Compare all
+    # modified and preserved bytes, including the untouched sector suffix.
+    sector = 0x4000
+    flash = bytearray(fake_flash(0, 0x20000))
+    wanted = flash.copy()
+    change = bytes(b ^ 0xA7 for b in flash[sector:sector + 257])
+    wanted[sector:sector + len(change)] = change
+    request(2, struct.pack('<II', sector, len(change)))
+    request(2, bytes(1) + change)
+    request(3, struct.pack('<II', sector, 300), wanted[sector:sector + 300])
+    sectors = [sector]
+    if xmodem:
+        # Exercise a raw DEFLATE stream across the dictionary boundary,
+        # including a retransmitted first block and a partial final sector.
+        target = 0x6000
+        pattern = bytes(b ^ 0x6B for b in flash[target:target + 32769])
+        args = struct.pack('<II', target, len(pattern))
+        request(0x97, args, status=0x10 if minimal else 0)
+        if not minimal:
+            sectors.extend(range(target, target + len(pattern), 4096))
+            wanted[target:target + len(pattern)] = pattern
+            compressor = zlib.compressobj(6, wbits=-15)
+            stream = compressor.compress(pattern) + compressor.flush()
+            expected.append(0x43)
+            for i in range(0, len(stream), 1024):
+                part = stream[i:i + 1024].ljust(1024, bytes([0x1A]))
+                n = 1 + i // 1024
+                frame = bytes([2, n, 255 ^ n]) + part
+                frame += struct.pack('>H', binascii.crc_hqx(part, 0))
+                for _ in range(2 if i == 0 else 1):
+                    inbound.extend(frame)
+                    expected.append(6)
+            inbound.append(4)
+            expected.append(6)
+            request(3, struct.pack('<II', target + 32704, 160), wanted[target + 32704:target + 32864])
+    request(0x07, struct.pack('<I', 0xFFFFFFFF), status=1)
+    # None of these clock setups can generate 1.2 MHz within 3%.
+    request(0x07, struct.pack('<I', 1200000), status=1)
+    request(0x07, struct.pack('<I', 1500000))
+    request(0)
+
+    spi_tx, spi_rx, outbound, divisor = bytearray(), deque(), bytearray(), bytearray()
+    commands = []
+
+    pending = complete = wel = busy = False
+
+    def finish_exchange():
+        nonlocal pending, complete, wel, busy
+        if not pending or len(spi_tx) < rd(SPI + 0x34):
+            return
+        check(not spi_rx, 'undrained response')
+        tx, rx = rd(SPI + 0x34), rd(SPI + 0x30) - rd(SPI + 0x34)
+        check(len(spi_tx) == tx == rd(SPI + 0x38), 'wrong TX count')
+        op = spi_tx[0]
+        addr = int.from_bytes(spi_tx[1:4], 'big')
+        commands.append(op)
+        check(not busy or op == 5, 'command while flash is busy')
+        if op == 5:
+            spi_rx.append((2 if wel else 0) | busy)
+            busy = False
+        elif op == 0x9F:
+            spi_rx.extend(ID)
+        elif op == 0x0B:
+            check(tx == 5 and spi_tx[4] == 0, 'bad fast read header')
+            spi_rx.extend(flash[addr:addr + rx])
+        elif op == 6:
+            check(not wel and tx == 1, 'unexpected write enable')
+            wel = True
+        elif op in (2, 0x20):
+            check(wel, 'missing write enable')
+            wel, busy = False, True
+            if op == 0x20:
+                check(addr in sectors and tx == 4, 'wrong sector')
+                flash[addr:addr + 4096] = bytes([255]) * 4096
+            else:
+                check(tx == 260 and addr % 256 == 0, 'invalid page')
+                for i, b in enumerate(spi_tx[4:]):
+                    flash[addr + i] &= b
+        else:
+            raise AssertionError(f'unexpected SPI command {spi_tx.hex()}')
+        check(len(spi_rx) == rx, 'wrong RX count')
+        spi_tx.clear()
+        pending, complete = False, True
+
+    def read(m, access, addr, size, value, ctx):
+        if addr == UART + 0x14:
+            wr(addr, 0x60 | bool(inbound))
+        elif addr == UART:
+            wr(addr, inbound.popleft())
+        elif addr == UART + 0xA4:
+            wr(addr, rd(addr) & ~4)
+        elif addr in (SPI + 4, SPI + 8, SPI + 0x18):
+            mask = 0x80008000 if addr == SPI + 0x18 else 0x80000000
+            wr(addr, rd(addr) & ~mask)
+        elif addr == SPI + 0x1C:
+            wr(addr, min(64, len(spi_rx)))
+        elif addr == SPI + 0x14:
+            wr(addr, 1 << 12 if complete and len(spi_rx) <= 64 else 0)
+        elif addr == SPI + 0x300:
+            check(size == 1, 'RX width')
+            wr(addr, spi_rx.popleft())
+
+    def write(m, access, addr, size, value, ctx):
+        nonlocal pending, complete
+        if addr == SPI + 0x18 and value & 0x80008000:
+            check(not pending and not spi_tx and not spi_rx, 'premature FIFO reset')
+            complete = False
+        elif addr == SPI + 0x200:
+            check(size == 1, 'TX width')
+            spi_tx.append(value)
+            finish_exchange()
+        elif addr == SPI + 8 and value & (1 << 31):
+            check(value & 0x1F0 == 0x140, f'CS0 not asserted 0x{value:x}')
+            check(not pending and not complete, 'premature exchange')
+            pending = True
+            finish_exchange()
+        elif addr in (UART, UART + 4) and rd(UART + 0x0C) & 0x80:
+            divisor.append(value)
+        elif addr == UART:
+            pos = len(outbound)
+            check(value == expected[pos], f'UART byte {pos} expected {expected[pos]:02x}, got {value:02x}')
+            outbound.append(value)
+            if len(outbound) == len(expected):
+                m.emu_stop()
+
+    cpu.hook_add(UC_HOOK_MEM_READ, read, begin=0x40000000, end=0x40050FFF)
+    cpu.hook_add(UC_HOOK_MEM_WRITE, write, begin=0x40000000, end=0x40050FFF)
+    cpu.emu_start(entry, 0xFFFFFFFF, count=100_000_000)
+    check(not inbound and outbound == expected, f'stalled at {cpu.reg_read(UC_ARM_REG_PC):#x}')
+    check(cpu.reg_read(UC_ARM_REG_SP) in range(top - 16384, top + 1), 'stack location')
+    check(commands[:5] == [5, 5, 5, 5, 0x9F] and
+          commands.count(0x20) == len(sectors) and commands.count(2) == 16 * len(sectors),
+          f'unexpected command sequence {commands}')
+    check(flash == wanted and not (wel or busy or pending), 'sector suffix or flash state')
+    check(divisor == b'\x01\x00' and rd(UART + 0x0C) == 3 and not rd(UART + 0xA4),
+          f'bad UART divisor or latch state {divisor.hex()}')
+    check(rd(MODE) & 255 == 0x22, 'UART pins disturbed')
+    if package & 2:
+        check((rd(MODE + 4) >> 8) & 0xFFFF == 0x3333, 'SiP pinmux')
+        check(v1 or rd(MAP) == 0x429D0000, 'SiP routing')
+        wp, cs = (14 if v1 and package & 4 else 8), 12
+    else:
+        check(rd(MODE) >> 16 == 0x2222, 'external pinmux')
+        wp, cs = 2, 6
+    for pin in (wp, wp + 1, cs):
+        check((rd(PULL) >> (2 * pin)) & 3 == 1, f'missing pull-up PB{pin}')
+    variant = 'minimal' if minimal else 'full'
+    print(f'{chip} {variant} package {package} OK, {len(outbound)} UART bytes, {len(commands)} SPI transactions')
+
+
+if __name__ == '__main__':
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument('chip', choices=('XR809', 'XR806', 'XR872'))
+    p.add_argument('image', type=Path)
+    p.add_argument('--rom', type=Path)
+    p.add_argument('--xmodem', action='store_true', help='also test a 32769-byte compressed download')
+    p.add_argument('--minimal', action='store_true', help='expect no compression commands')
+    args = p.parse_args()
+    rom = args.rom.read_bytes() if args.rom else b''
+    if args.chip in ROM_HASH:
+        check(hashlib.sha256(rom).hexdigest() == ROM_HASH[args.chip], 'matching --rom required')
+    elif rom:
+        p.error('XR872 uses no ROM helpers')
+    image = gzip.decompress(args.image.read_bytes())
+    for package in ((0, 2, 6) if args.chip == 'XR809' else (0, 2)):
+        run(args.chip, image, rom, package, args.minimal or args.image.parent.name == "minimal", args.xmodem)
