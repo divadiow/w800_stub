@@ -59,11 +59,13 @@ int sha256_memory_hardware(uint32_t off, uint32_t len)
 	CE_CTL = CE_SHA256 | CE_END;
 	for(uint32_t polls = CE_POLLS; !(CE_ICSR & CE_HASH_DONE); )
 		if(!--polls) goto out;
-	for(unsigned i = 0; i < 8; i++)
-	{
-		uint32_t word = i < 5 ? REG32(0x4000404CU + 4*i) : REG32(0x400040A0U + 4*(i-5));
-		memcpy(cmd_buf + 4*i, &word, 4);
-	}
+	// cmd_buf is word-aligned. Read MD0..4 and MD5..7 directly, as in
+	// CE_Hash_Calc, without eight out-of-line memcpy calls.
+	alias_u32* digest = (alias_u32*)(void*)cmd_buf;
+	for(unsigned i = 0; i < 5; i++)
+		digest[i] = REG32(0x4000404CU + 4*i);
+	for(unsigned i = 0; i < 3; i++)
+		digest[i + 5] = REG32(0x400040A0U + 4*i);
 	result = 1;
 out:
 	CE_CTL = 0;
