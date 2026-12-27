@@ -3,7 +3,7 @@
 #include <stdbool.h>
 #include <stdio.h>
 #include <assert.h>
-static uint32_t registers[7],flash_id;
+static uint32_t registers[7],flash_id,flash_size;
 static uint32_t* lookup(uint32_t addr){
  switch(addr){
   case 0x40100044:return registers;
@@ -19,6 +19,8 @@ static uint32_t* lookup(uint32_t addr){
 #define REG32(a) (*lookup(a))
 #include "ln882x_flash_hal.h"
 static bool flash_fault;
+static void invalidate_flash(void) { flash_fault=true; flash_id=flash_size=0; }
+static uint32_t flash_size_from_jedec(uint32_t id) { return 1U << ((id >> 16) & 31U); }
 static int writes,programs;
 static uint8_t sr1,sr2,device_state;
 static uint32_t jedec;
@@ -51,5 +53,8 @@ int main(void)
    flash_prepare_write();
    assert(writes==!qe+1 && programs==(n==2));
  }
+ jedec=0xef4019; writes=0; sr2=0;
+ flash_init();
+ assert(flash_fault && !flash_id && !flash_size && !writes);
  puts("LN startup and explicit preparation passed");
 }

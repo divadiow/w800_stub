@@ -26,8 +26,10 @@ int8_t uart_getc_timeout(uint8_t* out, uint32_t loops)
 	return 0;
 }
 
-void uart_set_baud(uint32_t baud)
+int uart_try_set_baud(uint32_t baud)
 {
+	// Three or more samples per bit and a 16-bit high-speed divisor.
+	if(!baud || baud > gXtalFreq / 3U || (gXtalFreq / baud >> 8) >= 65535U) return 0;
 	uint32_t sample_point;
 	REG32(CM4_UART1_BASE + UART_RATE_STEP) = 0x3;
 	uint32_t uart_lcr = REG32(CM4_UART1_BASE + UART_LCR);
@@ -43,7 +45,7 @@ void uart_set_baud(uint32_t baud)
 	{
 		sample_point = sample_count / 2 - 1;
 	}
-	uint32_t fraction = (gXtalFreq * 10 / baud / data - (sample_count + 1) * 10) % 10;
+	uint32_t fraction = (gXtalFreq * 10U / baud / high_speed_div - (sample_count + 1) * 10U) % 10;
 	REG32(CM4_UART1_BASE + UART_DLL) = (high_speed_div & 0x00ff);
 	REG32(CM4_UART1_BASE + UART_DLH) = ((high_speed_div >> 8) & 0x00ff);
 	REG32(CM4_UART1_BASE + UART_STEP_COUNT) = sample_count;
@@ -63,14 +65,32 @@ void uart_set_baud(uint32_t baud)
 	REG16(CM4_UART1_BASE + UART_LCR) = control_word;
 
 	REG32(CM4_UART1_BASE + UART_VFIFO_EN_REG) |= 0x1;
+	return 1;
 }
 
-static void sfc_cmd(uint8_t* cmd, uint8_t cmd_len, uint8_t* rx, uint8_t rx_len)
+void uart_set_baud(uint32_t baud)
+{
+	(void)uart_try_set_baud(baud);
+}
+
+#ifndef MT_SPI_POLLS
+#define MT_SPI_POLLS 1000000U
+#define MT_WIP_POLLS 64000000U
+#endif
+
+static int controller_fault(void)
+{
+	// Mapped CRC and compressed reads cannot continue after a controller stall.
+	flash_id = flash_size = 0;
+	return 0;
+}
+
+static int sfc_cmd(uint8_t* cmd, uint8_t cmd_len, uint8_t* rx, uint8_t rx_len)
 {
 	volatile uint32_t* gpram = (volatile uint32_t*)RW_SFC_GPRAM_DATA;
 	uint32_t reg;
 
-	if((cmd_len + rx_len) > MAX_SFC_GPRAM_SIZE) return;
+	if((cmd_len + rx_len) > MAX_SFC_GPRAM_SIZE) return 0;
 
 	for(uint32_t i = 0; i < (cmd_len + 3) / 4; i++)
 	{
@@ -94,9 +114,12 @@ static void sfc_cmd(uint8_t* cmd, uint8_t cmd_len, uint8_t* rx, uint8_t rx_len)
 	if(READ_REG32(RW_SFC_DIRECT_CTL) & SFC_QPI_EN) reg |= SFC_MAC_XIO_SEL;
 	WRITE_REG32(RW_SFC_MAC_CTL, reg);
 
-	while(!(READ_REG32(RW_SFC_MAC_CTL) & SFC_WIP_READY));
-
-	while(READ_REG32(RW_SFC_MAC_CTL) & SFC_WIP);
+	uint32_t polls = MT_SPI_POLLS;
+	while(!(READ_REG32(RW_SFC_MAC_CTL) & SFC_WIP_READY))
+		if(!--polls) return controller_fault();
+	polls = MT_SPI_POLLS;
+	while(READ_REG32(RW_SFC_MAC_CTL) & SFC_WIP)
+		if(!--polls) return controller_fault();
 
 	reg = READ_REG32(RW_SFC_MAC_CTL);
 	reg &= ~(SFC_TRIG | SFC_MAC_EN | SFC_MAC_XIO_SEL | SFC_MAC_SEL);
@@ -113,172 +136,107 @@ static void sfc_cmd(uint8_t* cmd, uint8_t cmd_len, uint8_t* rx, uint8_t rx_len)
 		}
 	}
 
-	return;
+	return 1;
 }
 
-static void flash_wait_ready(void)
+static int flash_wait_ready(void)
 {
-	uint8_t cmd = 0x05;
-	uint8_t sr;
-
-	do
+	uint8_t cmd = 0x05, sr;
+	for(uint32_t n = 0; n < MT_WIP_POLLS; ++n)
 	{
-		sfc_cmd(&cmd, 1, &sr, 1);
-	} while(sr & 0x01);
+		if(!sfc_cmd(&cmd, 1, &sr, 1)) return 0;
+		if(!(sr & 1U)) return 1;
+	}
+	return controller_fault();
 }
 
-static void flash_write_enable(void)
+static int flash_write_enable(void)
 {
-	uint8_t cmd = 0x06;
-	sfc_cmd(&cmd, 1, NULL, 0);
-	flash_wait_ready();
+	uint8_t cmd = 0x06, read = 5, sr;
+	return flash_wait_ready() && sfc_cmd(&cmd, 1, NULL, 0) &&
+		sfc_cmd(&read, 1, &sr, 1) && (sr & 3U) == 2U;
 }
 
-static void flash_write_disable(void)
+static int flash_write_disable(void)
 {
 	uint8_t cmd = 0x04;
-	sfc_cmd(&cmd, 1, NULL, 0);
-	flash_wait_ready();
+	return sfc_cmd(&cmd, 1, NULL, 0) && flash_wait_ready();
 }
 
-static void flash_unprotect(void)
+static int flash_unprotect(void)
 {
-	uint8_t cmd[2];
-	uint8_t sr;
-	cmd[0] = 0x05;
-	sfc_cmd(cmd, 1, &sr, 1);
+	uint8_t cmd[2] = { 0x05 }, sr;
+	if(!flash_wait_ready() || !sfc_cmd(cmd, 1, &sr, 1)) return 0;
+	if(!(sr & 0x1cU)) return 1;
+	cmd[0] = 1;
+	// WEL is volatile. Leave unrelated status bits alone.
+	cmd[1] = sr & ~0x1eU;
+	if(!flash_write_enable() || !sfc_cmd(cmd, 2, NULL, 0) || !flash_wait_ready()) return 0;
+	cmd[0] = 5;
+	return sfc_cmd(cmd, 1, &sr, 1) && !(sr & 0x1cU);
+}
 
-	if(sr & 0x1C)
+static void invalidate_range(uint32_t off, uint32_t len)
+{
+	for(uint32_t cur = off; cur < off + len; cur += 32U)
 	{
-		cmd[0] = 0x01;
-		cmd[1] = sr & ~0x1C;
-
-		sfc_cmd(cmd, 2, NULL, 0);
-		flash_wait_ready();
+		WRITE_REG32(CACHE_OP_BASE, cur & (0x7FFFFFFUL << 5));
+		OR_REG32(CACHE_OP_BASE, ((2 << 1) | 1));
 	}
+	__asm volatile ("isb");
 }
 
 int flash_program_page(uint32_t off, const uint8_t* data)
 {
-#define FLASH_WRITE_SIZE 128
-	uint8_t cmd[4 + FLASH_WRITE_SIZE];
-	uint32_t remaining = FLASH_PAGE_SIZE;
-	uint32_t cur = off;
-	uint32_t end = off + FLASH_PAGE_SIZE;
-
-	while(remaining)
+	if(!data || off % FLASH_PAGE_SIZE || flash_size > (1U << 24) ||
+		!range_is_within(off, FLASH_PAGE_SIZE, 0, flash_size)) return 0;
+	// Two writes keep both address and payload within the 160 byte GPRAM.
+	for(uint32_t i = 0; i < FLASH_PAGE_SIZE; i += 128U)
 	{
-		uint32_t page_left = FLASH_PAGE_SIZE - (cur % FLASH_PAGE_SIZE);
-		uint32_t len = remaining;
-
-		if(len > FLASH_WRITE_SIZE)
-			len = FLASH_WRITE_SIZE;
-
-		if(len > page_left)
-			len = page_left;
-
-		cmd[0] = 0x02;
-		cmd[1] = (cur >> 16) & 0xFF;
-		cmd[2] = (cur >> 8) & 0xFF;
-		cmd[3] = cur;
-
-		memcpy(cmd + 4, data, len);
-
-		flash_write_enable();
-
-		sfc_cmd(cmd, 4 + len, NULL, 0);
-
-		flash_wait_ready();
-
-		cur += len;
-		data += len;
-		remaining -= len;
+		uint32_t addr = off + i;
+		uint8_t cmd[132] = { 2, addr >> 16, addr >> 8, addr };
+		memcpy(cmd+4, data+i, 128);
+		if(!flash_write_enable() || !sfc_cmd(cmd, sizeof(cmd), NULL, 0) || !flash_wait_ready()) return 0;
+		invalidate_range(addr, 128);
 	}
-	flash_write_disable();
-
-	cur = off;
-	while(cur < end)
-	{
-		WRITE_REG32(CACHE_OP_BASE, (cur & (0x7FFFFFFUL << 5)));
-		OR_REG32(CACHE_OP_BASE, ((2 << 1) | 1));
-		cur += 32;
-	}
-	__asm volatile ("isb");
-	return 1;
+	return flash_write_disable();
 }
 
 int flash_erase_range(uint32_t src, uint32_t len)
 {
-	if((src & 0x3) != 0)
-		return 0;
-	if(len == 0)
-		return 0;
-
-	uint32_t cur = src;
-	uint32_t end = src + len;
-	uint8_t cmd[4];
-
-	while(cur < end)
+	if(src % FLASH_SECTOR_SIZE || len % FLASH_SECTOR_SIZE || flash_size > (1U << 24) ||
+		!range_is_within(src, len, 0, flash_size)) return 0;
+	while(len)
 	{
-		if((cur % 0x10000U == 0) && (end - cur >= 0x10000U))
-		{
-			flash_write_enable();
-			flash_wait_ready();
-			cmd[0] = 0xD8;
-			cmd[1] = (cur >> 16) & 0xFF;
-			cmd[2] = (cur >> 8) & 0xFF;
-			cmd[3] = cur;
-			sfc_cmd(cmd, 4, NULL, 0);
-			flash_wait_ready();
-			cur += 0x10000U;
-		}
-		else
-		{
-			flash_write_enable();
-			flash_wait_ready();
-			cmd[0] = 0x20;
-			cmd[1] = (cur >> 16) & 0xFF;
-			cmd[2] = (cur >> 8) & 0xFF;
-			cmd[3] = cur;
-			sfc_cmd(cmd, 4, NULL, 0);
-			flash_wait_ready();
-			cur += 0x1000U;
-		}
+		bool block = src % FLASH_BLOCK_SIZE == 0 && len >= FLASH_BLOCK_SIZE;
+		uint32_t step = block ? FLASH_BLOCK_SIZE : FLASH_SECTOR_SIZE;
+		uint8_t cmd[] = { block ? 0xd8 : 0x20, src >> 16, src >> 8, src };
+		if(!flash_write_enable() || !sfc_cmd(cmd, sizeof(cmd), NULL, 0) || !flash_wait_ready()) return 0;
+		invalidate_range(src, step);
+		src += step;
+		len -= step;
 	}
-	flash_write_disable();
-
-	cur = src;
-	while(cur < end)
-	{
-		WRITE_REG32(CACHE_OP_BASE, (cur & (0x7FFFFFFUL << 5)));
-		OR_REG32(CACHE_OP_BASE, ((2 << 1) | 1));
-		cur += 32;
-	}
-	__asm volatile ("isb");
-
-	return 1;
+	return flash_write_disable();
 }
 
-int flash_erase_chip()
+int flash_erase_chip(void)
 {
-	flash_write_enable();
-	flash_unprotect();
 	// A preceding write-status command consumes write enable.
-	flash_write_enable();
-	uint8_t cmd = 0xC7;
-	sfc_cmd(&cmd, 1, NULL, 0);
-	flash_wait_ready();
-	flash_write_disable();
+	uint8_t cmd = 0xc7;
+	if(!flash_size || !flash_unprotect() || !flash_write_enable() ||
+		!sfc_cmd(&cmd, 1, NULL, 0) || !flash_wait_ready()) return 0;
 	*CACHE_OP_BASE = CACHE_INVALIDATE_ALL;
-	return 1;
+	return flash_write_disable();
 }
 
 void flash_init(void)
 {
-	// SPI mode
 	WRITE_REG32(RW_SFC_DIRECT_CTL, 0x10 | 0x0B0B7000);
 	uint8_t cmd = 0x9F;
-	sfc_cmd(&cmd, 1, (uint8_t*)&flash_id, 3);
+	flash_id = 0;
+	if(!sfc_cmd(&cmd, 1, (uint8_t*)&flash_id, 3) || !(flash_id & 0xffU) ||
+		(flash_id & 0xffU) == 0xffU || flash_size_from_jedec(flash_id) > (1U << 24))
+		flash_id = 0;
 }
 
 uint8_t get_chip_data(void)
@@ -307,7 +265,7 @@ uint32_t hal_read_otp(uint32_t otp_block_size, uint32_t otp_block_count, uint32_
 			cmd[1] = addr >> 16;
 			cmd[2] = addr >> 8;
 			cmd[3] = addr;
-			sfc_cmd(cmd, 4, cmd_buf + out_offset, len);
+			if(!flash_size || !sfc_cmd(cmd, 4, cmd_buf + out_offset, len)) return UINT32_MAX;
 			addr += len;
 			out_offset += len;
 			remain -= len;
@@ -318,7 +276,7 @@ uint32_t hal_read_otp(uint32_t otp_block_size, uint32_t otp_block_count, uint32_
 
 void hal_spi_cmd(uint8_t cmd)
 {
-	sfc_cmd(&cmd, 1, NULL, 0);
+	if(flash_size && !sfc_cmd(&cmd, 1, NULL, 0)) controller_fault();
 }
 
 #endif
@@ -341,7 +299,7 @@ int stub_flash_read(void* dest, uint32_t off, size_t len)
 		cmd[3] = (uint8_t)addr;
 		cmd[4] = 0x00;
 
-		sfc_cmd(cmd, 5, p, chunk);
+		if(!sfc_cmd(cmd, 5, p, chunk)) return 0;
 
 		addr += chunk;
 		p += chunk;
@@ -359,7 +317,7 @@ int crc32_memory(uint32_t addr, uint32_t len, uint32_t* result)
 	{
 		uint32_t chunk = len > BUF_SIZE ? BUF_SIZE : len;
 		uint32_t remaining = chunk;
-		stub_flash_read(cmd_buf, addr, chunk);
+		if(!stub_flash_read(cmd_buf, addr, chunk)) return 0;
 		const uint8_t* p = cmd_buf;
 		while(remaining >= 4)
 		{
@@ -394,7 +352,9 @@ int read_efuse(void)
 
 		WRITE_REG32(SYS_EFUSE_CTRL, ctrl);
 
-		while(READ_REG32(SYS_EFUSE_CTRL) & BIT(30));
+		uint32_t timeout = MT_SPI_POLLS;
+		while(READ_REG32(SYS_EFUSE_CTRL) & BIT(30))
+			if(!--timeout) return -1;
 
 		if(!(READ_REG32(SYS_EFUSE_CTRL) & BIT(29)))
 		{

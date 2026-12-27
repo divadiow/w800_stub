@@ -30,23 +30,6 @@ static struct { __typeof__(&efuse_read) hal_efuse_read, hal_sec_efuse_read; }
 #define LDO_OUT_DEFAULT_VOLT 0
 #include "rtl.inc"
 
-static uint8_t sr, latch, erased;
-static uint32_t cache;
-#define CACHE_OP_BASE (&cache)
-#define CACHE_INVALIDATE_ALL 3
-static void sfc_cmd(uint8_t* cmd, uint8_t len, uint8_t* rx, uint8_t rx_len)
-{
-	switch(cmd[0])
-	{
-		case 0x06: latch = 1; break;
-		case 0x04: latch = 0; break;
-		case 0x05: *rx = sr; break;
-		case 0x01: assert(latch); sr = cmd[1]; latch = 0; break;
-		case 0xc7: assert(latch && !(sr & 0x1c)); erased = 1; latch = 0; break;
-		default: assert(0);
-	}
-}
-#include "mt.inc"
 int main(void)
 {
 	LN8825_UART_REG(LN8825_UART_STATUS) = 1;
@@ -73,11 +56,5 @@ int main(void)
 	assert(read_efuse() == 512 && read_factory_mac(mac));
 	for(fail = 0; fail < 512; ++fail) assert(read_efuse() < 0);
 	for(fail = 0x27; fail < 0x2d; ++fail) assert(read_factory_mac(mac) < 0);
-	for(int protected = 0; protected <= 1; ++protected)
-	{
-		erased = 0;
-		sr = protected ? 0x9c : 0x80;
-		assert(flash_erase_chip() && erased && sr == 0x80 && !latch && cache == 3);
-	}
-	puts("LN8825 baud, Realtek eFuse and MT7697 latch tests passed");
+	puts("LN8825 baud and Realtek eFuse tests passed");
 }

@@ -6,7 +6,9 @@ import subprocess
 import sys
 import zlib
 
-exe, features = sys.argv[1:]
+exe, features = sys.argv[1:3]
+variant = sys.argv[4] if len(sys.argv) > 4 else None
+chip = sys.argv[3] if len(sys.argv) > 3 else 'XR806'
 size, base = 131072, 8192
 image = random.Random(806).randbytes(size)
 ack, nak, can, eot = b'\x06', b'\x15', b'\x18\x18', b'\x04'
@@ -96,7 +98,13 @@ capabilities = command(0xff)
 cmds = capabilities[4:-2]
 assert capabilities == reply(0xff, cmds)
 assert len(set(cmds)) == len(cmds)
-assert {0x09, 0x8f, 0x91, 0x92, 0x99} <= set(cmds)
+assert {0x8f, 0x91, 0x92} <= set(cmds)
+if variant:
+    from check_images import commands
+    assert cmds == commands(chip, variant == "minimal"), (chip, variant, cmds)
+else:
+    assert (0x99 in cmds) == (chip == 'XR806')
+    assert (0x09 in cmds) == (chip != 'XR872')
 assert (0x96 in cmds) == ('r' in features)
 assert (0x97 in cmds) == ('w' in features)
 for off, length in [(0, 1), (0, size), (3, 65537), (size - 33, 33)]:
@@ -104,9 +112,12 @@ for off, length in [(0, 1), (0, size), (3, 65537), (size - 33, 33)]:
     assert command(0x8f, region(off, length)) == reply(0x8f, crc)
 for off, length in [(0, 0), (size, 1), (size - 1, 2)]:
     assert command(0x8f, region(off, length)) == reply(0x8f, status=2)
-assert command(0x8f, region(0, size), fail_read=2) == reply(0x8f, status=1)
-assert command(0x09, region(7, 72)) == reply(0x09, b'\x55' * 32)
-assert command(0x09, region(7, 72), fail_read=1) == reply(0x09, status=1)
+no_xip = chip.startswith('XR') or chip == 'OPL1000A2'
+if no_xip:
+    assert command(0x8f, region(0, size), fail_read=2) == reply(0x8f, status=1)
+if 9 in cmds:
+    assert command(0x09, region(7, 72)) == reply(0x09, b'\x55' * 32)
+    assert command(0x09, region(7, 72), fail_read=1) == reply(0x09, status=1)
 
 for cmd in (0x92, 0x96):
     if cmd not in cmds:
@@ -116,7 +127,8 @@ for cmd in (0x92, 0x96):
         flash_read(cmd, 0, 65537, block)
         flash_read(cmd, 7, 12289, block, b'\x01')
         flash_read(cmd, 3, 32768, block, b'\x0a', b'\xff' * size)
-    assert command(cmd, region(0, size), b'C', fail_read=1) == reply(cmd) + can
+    if cmd == 0x92 or no_xip:
+        assert command(cmd, region(0, size), b'C', fail_read=1) == reply(cmd) + can
 
 for cmd in (0x91, 0x97):
     if cmd not in cmds:
@@ -142,4 +154,4 @@ for cmd in (0x91, 0x97):
             wire = command(cmd, region(base, 4096), packet(1, body) + eot)
             assert wire == reply(cmd) + b'C' + can
 
-print(f"XR806 no-XIP CRC, XMODEM and DEFLATE ({features}) passed")
+print(f"{chip} {variant or 'no-XIP'} CRC, XMODEM and DEFLATE ({features}) passed")

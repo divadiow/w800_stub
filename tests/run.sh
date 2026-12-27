@@ -75,7 +75,7 @@ for platform in ECR6600 TR6260; do
     sed -n '/^static int spi_cmd_none(/,/^static int spi_otp_read_region(/{ /^static int spi_otp_read_region(/!p; }
             /^static int spi_otp_read_region(/,/^}/p; /^int flash_program_page(/,/^}/p;
             /^int flash_erase_range(/,/^}/p; /^int flash_erase_chip(/,/^}/p;
-            /^uint32_t hal_read_otp(/,/^}/p' "platforms/$platform/${platform,,}_hal.c" >"$t/nds.inc"
+            /^void hal_spi_cmd(/,/^}/p; /^uint32_t hal_read_otp(/,/^}/p' "platforms/$platform/${platform,,}_hal.c" >"$t/nds.inc"
     "${cc[@]}" -DPLATFORM_"$platform"=1 tests/nds.c -o "$t/nds"
     "$t/nds"
 done
@@ -86,10 +86,37 @@ sed -n '/^#define OTP_LMAP_LEN/p; /^#define LOGICAL_MAP_SECTION_LEN/p; /^#define
 sed -n '/^static int OTP_Read32(/,/^}/p; /^int OTP_LogicalMap_Read(/,/^}/p;
         /^int read_efuse(/,/^}/p' platforms/RTL8720E/rtl8720e_hal.c | sed 's/int read_efuse(/int read_map(/' >>"$t/map.inc"
 sed -n '/^int read_efuse(/,/^}/p; /^int read_factory_mac(/,/^}/p' platforms/RTL8710C/rtl8710c_hal.c >"$t/rtl.inc"
-sed -n '/^static void flash_wait_ready(/,/^static void flash_unprotect(/{ /^static void flash_unprotect(/!p; }
-        /^static void flash_unprotect(/,/^}/p; /^int flash_erase_chip(/,/^}/p' platforms/MT7697/mt7697_hal.c >"$t/mt.inc"
 "${cc[@]}" tests/drivers.c -o "$t/drivers"
 "$t/drivers"
 
 "${cc[@]}" tests/xr872.c -o "$t/xr872"
 "$t/xr872"
+
+for device in XR806 XR809 XR872 XR806_KEEP; do
+    flags=(-DPLATFORM_"${device%_KEEP}"=1 -Wno-int-to-pointer-cast -Wno-pointer-to-int-cast)
+    [[ $device != XR806_KEEP ]] || flags+=(-DXR_SPI_KEEP_OPEN)
+    "${cc[@]}" "${flags[@]}" tests/xr_bus.c platforms/hal_generic.c "${miniz[@]}" -o "$t/bus"
+    "$t/bus" faults
+    python3 tests/common_stream.py "$t/bus" rw "${device%_KEEP}"
+done
+
+sed -n '/^void flash_init(/,/^uint8_t get_chip_data(/{ /^uint8_t get_chip_data(/!p; }' platforms/OPL1000A2/opl1000a2_hal.c >"$t/opl_flash.inc"
+"${cc[@]}" -DPLATFORM_OPL1000A2=1 tests/opl_flash.c -o "$t/opl_flash"
+"$t/opl_flash"
+
+bash tests/realtek.sh
+
+sed -n '/^#ifndef RDA_CTL_POLLS/,/^static void rda_crc_start(/{ /^static void rda_crc_start(/!p; }' "$rda" >"$t/rda_flash.inc"
+"${cc[@]}" -DPLATFORM_RDA5981=1 tests/rda_flash.c -o "$t/rda_flash"
+"$t/rda_flash"
+
+sed -n '/^static uint32_t gXtalFreq/p; /^static uint16_t fraction_/p;
+    /^int uart_try_set_baud(/,/^uint8_t get_chip_data(/{ /^uint8_t get_chip_data(/!p; }' platforms/MT7697/mt7697_hal.c |
+    sed 's/__asm volatile ("isb");/(void)0;/' >"$t/mt.inc"
+"${cc[@]}" -DPLATFORM_MT7697=1 tests/mt.c -o "$t/mt"
+"$t/mt"
+
+bash tests/ln_faults.sh
+bash tests/w800_gd.sh
+bash tests/build.sh
+bash tests/profiles.sh

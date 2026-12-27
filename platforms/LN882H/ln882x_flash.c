@@ -5,12 +5,20 @@
 // until the driver is initialised again.
 static bool flash_fault;
 
+static void invalidate_flash(void)
+{
+	// Mapped CRC and compressed uploads skip the SSI read function.
+	// Remove their advertised range as well as blocking future SSI traffic.
+	flash_fault = true;
+	flash_id = flash_size = 0;
+}
+
 static bool wait_bits(volatile uint32_t* reg, uint32_t mask, uint32_t expected)
 {
 	if(flash_fault) return false;
 	for(uint32_t polls = 0; polls < 1000000U; ++polls)
 		if((*reg & mask) == expected) return true;
-	flash_fault = true;
+	invalidate_flash();
 	return false;
 }
 
@@ -116,11 +124,15 @@ static uint8_t flash_status(uint8_t opcode)
 	return value;
 }
 
+#ifndef LN_WIP_POLLS
+#define LN_WIP_POLLS 64000000U
+#endif
+
 static void flash_wait_ready(void)
 {
-	for(uint32_t polls = 0; !flash_fault && polls < 64000000U; ++polls)
+	for(uint32_t polls = 0; !flash_fault && polls < LN_WIP_POLLS; ++polls)
 		if(!(flash_status(FLASH_STATUS1) & FLASH_STATUS_BUSY)) return;
-	flash_fault = true;
+	invalidate_flash();
 }
 
 static uint32_t flash_read_id(void)
@@ -182,10 +194,10 @@ static bool write_prepared;
 
 static void flash_prepare_write(void)
 {
-	if(write_prepared) return;
+	if(flash_fault || write_prepared) return;
 	if(flash_id == 0x1560ebu) flash_prepare_th25q16hb();
 	flash_enable_quad(true);
-	write_prepared = true;
+	write_prepared = !flash_fault;
 }
 
 void flash_init(void)
@@ -208,15 +220,25 @@ void flash_init(void)
 	flash_fault = false;
 	uint32_t id = flash_read_id();
 	write_prepared = false;
-	// The mapped CRC and compressed read paths use quad mode.
-	flash_enable_quad(false);
 	flash_id = (id >> 16) | (id & 0xff00u) | ((id & 0xffu) << 16);
+	flash_size = flash_size_from_jedec(flash_id);
+	// These SSI commands encode three address bytes. Reject larger parts
+	// before setting quad mode or accepting aliased writes.
+	uint8_t manufacturer = (uint8_t)flash_id;
+	if(flash_fault || !manufacturer || manufacturer == 0xffU ||
+		!flash_size || flash_size > 0x1000000U)
+	{
+		invalidate_flash();
+		return;
+	}
+	flash_enable_quad(false);
 	cache_enable();
-	if(flash_fault) flash_id = 0;
 }
 
 int flash_program_page(uint32_t off, const uint8_t* data)
 {
+	if(flash_fault || !data || off % FLASH_PAGE_SIZE ||
+		!range_is_within(off, FLASH_PAGE_SIZE, 0, flash_size)) return 0;
 	uint8_t packet[4 + FLASH_PAGE_SIZE] = { FLASH_PROGRAM, off >> 16, off >> 8, off };
 	memcpy(packet + 4, data, FLASH_PAGE_SIZE);
 	cache_disable();
@@ -230,8 +252,8 @@ int flash_program_page(uint32_t off, const uint8_t* data)
 
 int flash_erase_range(uint32_t off, uint32_t len)
 {
-	if(off % FLASH_SECTOR_SIZE)
-		return 0;
+	if(flash_fault || off % FLASH_SECTOR_SIZE || len % FLASH_SECTOR_SIZE ||
+		!range_is_within(off, len, 0, flash_size)) return 0;
 
 	cache_disable();
 	flash_prepare_write();
@@ -246,8 +268,7 @@ int flash_erase_range(uint32_t off, uint32_t len)
 		spi_write(command, sizeof(command));
 		flash_wait_ready();
 		off += step;
-		// The host can submit a short final sector. The NOR erases the whole sector.
-		len -= MIN(step, len);
+		len -= step;
 		if(first_block) first_block -= step;
 	}
 	cache_enable();
@@ -256,6 +277,7 @@ int flash_erase_range(uint32_t off, uint32_t len)
 
 int flash_erase_chip(void)
 {
+	if(flash_fault || !flash_size) return 0;
 	cache_disable();
 	flash_prepare_write();
 	spi_command(FLASH_WREN);
@@ -267,14 +289,15 @@ int flash_erase_chip(void)
 
 uint32_t hal_read_otp(uint32_t otp_block_size, uint32_t otp_block_count, uint32_t otp_interval, uint32_t otp_start_addr, uint32_t otp_mode)
 {
+	if(flash_fault) return UINT32_MAX;
 	uint32_t out_offset = 0;
 	cache_disable();
-	for(uint32_t blk = 0; blk < otp_block_count; ++blk)
+	for(uint32_t blk = 0; !flash_fault && blk < otp_block_count; ++blk)
 	{
 		uint32_t addr = otp_start_addr + blk * otp_interval;
 		uint32_t remain = otp_block_size;
 
-		while(remain > 0)
+		while(!flash_fault && remain > 0)
 		{
 			uint32_t len = remain > 16 ? 16 : remain;
 			const uint8_t command[] = { otp_mode ? 0x0B : FLASH_READ_SECURITY, addr >> 16, addr >> 8, addr, 0 };
@@ -297,15 +320,17 @@ void hal_spi_cmd(uint8_t cmd)
 
 int stub_flash_read(void* dest, uint32_t off, size_t len)
 {
+	if(flash_fault || !dest || len > flash_size ||
+		!range_is_within(off, (uint32_t)len, 0, flash_size)) return 0;
 	uint32_t addr = off;
-	uint32_t remain = len;
+	uint32_t remain = (uint32_t)len;
 	uint32_t out_offset = 0;
 	cache_disable();
-	while(remain > 0)
+	while(!flash_fault && remain > 0)
 	{
 		uint32_t slen = remain > 16 ? 16 : remain;
 		uint8_t command[] = { 0x0B, addr >> 16, addr >> 8, addr, 0 };
-		spi_read(command, sizeof(command), dest + out_offset, slen);
+		spi_read(command, sizeof(command), (uint8_t*)dest + out_offset, slen);
 		addr += slen;
 		out_offset += slen;
 		remain -= slen;

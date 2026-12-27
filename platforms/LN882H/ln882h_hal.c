@@ -23,9 +23,19 @@ int8_t uart_getc_timeout(uint8_t* out, uint32_t loops)
 	return 0;
 }
 
+int uart_try_set_baud(uint32_t baud)
+{
+	// LN882H OVER8 uses a 19-bit BRR. Keep the SDK's divisor calculation.
+	if(baud < 16U || baud > apb0_clock_hz / 8U) return 0;
+	uint32_t div = apb0_clock_hz / (baud >> 4);
+	if(div > 0x7FFFFU) return 0;
+	UART_REG(LN882H_UART_BRR) = div;
+	return 1;
+}
+
 void uart_set_baud(uint32_t baud)
 {
-	UART_REG(LN882H_UART_BRR) = apb0_clock_hz / (baud >> 4);
+	(void)uart_try_set_baud(baud);
 }
 
 void uart_init(void)
@@ -52,7 +62,8 @@ void uart_init(void)
 
 int crc32_memory(uint32_t addr, uint32_t len, uint32_t* result)
 {
-	*result = ln_crc32_signle_cal((uint8_t*)addr, len);
+	if(!range_is_within(addr, len, FLASH_BASE, flash_size)) return 0;
+	*result = ln_crc32_signle_cal((uint8_t*)(uintptr_t)addr, len);
 	return 1;
 }
 

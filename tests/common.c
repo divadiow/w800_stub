@@ -19,6 +19,9 @@ int8_t uart_getc_timeout(uint8_t* b, uint32_t loops)
 	return 1;
 }
 void uart_set_baud(uint32_t baud) {}
+#if PLATFORM_W800
+int uart_try_set_baud(uint32_t baud) { return baud != 0; }
+#endif
 void flash_init(void) {}
 uint8_t get_chip_data(void) { return 4; }
 int stub_flash_read(void* p, uint32_t off, size_t len)

@@ -14,7 +14,7 @@
 #define GD32_USART_INTC(n) icr[n]
 #define GD32_USART_RDATA(n) get_byte(n)
 static unsigned pending[3], icr[3], stub_uart, consumed;
-static uint32_t flash_id, pid;
+static uint32_t flash_id, flash_size, pid;
 #define GD32_FMC_PID0 pid
 static unsigned get_byte(unsigned n){assert(pending[n]);pending[n]--;consumed++;return 0xA5;}
 static void uart_init_gd(unsigned index){(void)index;}
@@ -34,7 +34,8 @@ static void gd32_fmc_lock(void){started=!!(control&GD32_FMC_START);}
 int main(void){
  pid='I'<<16; flash_init(); assert(flash_id==0x150000);
  pid='M'<<16; flash_init(); assert(flash_id==0x160000);
- pid=0; flash_init(); assert(flash_id==0);
+ pid=0; flash_init(); assert(flash_id==0 && !flash_erase_chip() && !started);
+ flash_size=0x200000;
  for(int receiver=-1;receiver<3;receiver++){
     consumed=0;
     for(int k=0;k<3;k++) pending[k]=(receiver==k);

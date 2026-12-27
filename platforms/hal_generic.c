@@ -393,9 +393,11 @@ int read_otp(void)
 		hal_spi_cmd(SPIFLASH_CMD_OTP_EXIT_KH);
 	}
 
-#ifdef XR_SPI_H
+#if PLATFORM_XR806 || PLATFORM_XR809 || PLATFORM_XR872
 	// A failed mode exit leaves the array inaccessible. Fail this request too.
 	if(!xr_mode_complete()) return -1;
+#elif PLATFORM_LN882H || PLATFORM_LN8825 || PLATFORM_RDA5981 || PLATFORM_MT7697 || PLATFORM_ECR6600 || PLATFORM_TR6260
+	if(!flash_size) return -1;
 #endif
 	return read_len;
 }

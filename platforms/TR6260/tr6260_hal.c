@@ -32,7 +32,7 @@ static int flash_write_enable(void)
 		if(spi_cmd_none(SPIFLASH_CMD_WREN)) return 0;
 		uint32_t sr = spi_read_cmd(SPIFLASH_CMD_RDSR_1, 1);
 		if(sr == UINT32_MAX) return 0;
-		if(sr & SPIFLASH_STATUS_WEL) return 1;
+		if((sr & (SPIFLASH_STATUS_WEL | SPIFLASH_STATUS_WIP)) == SPIFLASH_STATUS_WEL) return 1;
 	}
 	return 0;
 }
@@ -216,6 +216,8 @@ void nds32_dcache_invalidate(void)
 
 int flash_program_page(uint32_t off, const uint8_t* data)
 {
+	if(!data || off % FLASH_PAGE_SIZE ||
+		!range_is_within(off, FLASH_PAGE_SIZE, 0, flash_size)) return 0;
 	if(!flash_write_enable()) return 0;
 
 	if(!spi_bus_ready(SOC_SPI0_BASE)) return 0;
@@ -241,7 +243,7 @@ int flash_program_page(uint32_t off, const uint8_t* data)
 		uint32_t timeout = 1000000U;
 		while(READ_REG32(SOC_SPI0_BASE + 0x34) & SPI_STATUS_TXFULL)
 			if(!--timeout) return 0;
-		WRITE_REG32(SOC_SPI0_BASE + 0x2c, ((uint32_t*)data)[i]);
+		WRITE_REG32(SOC_SPI0_BASE + 0x2c, load_le32(data + 4U * i));
 	}
 
 	if(!flash_wait_busy()) return 0;
@@ -251,10 +253,8 @@ int flash_program_page(uint32_t off, const uint8_t* data)
 
 int flash_erase_range(uint32_t src, uint32_t len)
 {
-	if((src & 0x3) != 0)
-		return 0;
-	if(len == 0)
-		return 0;
+	if(src % FLASH_SECTOR_SIZE || len % FLASH_SECTOR_SIZE ||
+		!range_is_within(src, len, 0, flash_size)) return 0;
 
 	if(!flash_configure(1)) return 0;
 	uint32_t cur = src;
@@ -301,7 +301,7 @@ void flash_init(void)
 
 	flash_id = spi_read_cmd(SPIFLASH_CMD_RDID, 3) & 0xFFFFFF;
 
-	if(flash_id == 0xFFFFFF || !flash_configure(0))
+	if(!(flash_id & 0xffU) || (flash_id & 0xffU) == 0xffU || !flash_size_from_jedec(flash_id) || !flash_configure(0))
 	{
 		flash_id = 0;
 		spi_mode = SPI_MODE_STANDARD;
@@ -322,9 +322,9 @@ int read_efuse(void)
 	{
 		WRITE_REG32(SOC_EFUSE_BASE, 1 | (i << 4));
 		delay_loops(10000);
-		while(1) 
-			if((READ_REG32(SOC_EFUSE_BASE + 0x04) & 1) == 0)
-				break;
+		uint32_t timeout = 1000000U;
+		while(READ_REG32(SOC_EFUSE_BASE + 0x04) & 1U)
+			if(!--timeout) return -1;
 		WRITE_REG32(cmd_buf + i * 4, READ_REG32(SOC_EFUSE_BASE + 0x08));
 	}
 	return 32;
@@ -332,6 +332,7 @@ int read_efuse(void)
 
 uint32_t hal_read_otp(uint32_t otp_block_size, uint32_t otp_block_count, uint32_t otp_interval, uint32_t otp_start_addr, uint32_t otp_mode)
 {
+	if(!flash_size) return UINT32_MAX;
 	uint32_t out_offset = 0;
 	for(uint32_t blk = 0; blk < otp_block_count; ++blk)
 	{
@@ -353,7 +354,8 @@ uint32_t hal_read_otp(uint32_t otp_block_size, uint32_t otp_block_count, uint32_
 
 void hal_spi_cmd(uint8_t cmd)
 {
-	spi_cmd_none(cmd);
+	if(flash_size && (spi_cmd_none(cmd) || !spi_bus_ready(SOC_SPI0_BASE)))
+		flash_size = 0;
 }
 
 uint8_t get_chip_data(void)

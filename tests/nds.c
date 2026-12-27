@@ -11,7 +11,7 @@
 static E_SPI_MODE spi_mode;
 static uint32_t opcode, address, page, sr1, sr2, enc, fifo, writes, programs;
 static int fail_bus, fail_rx, ignore_wren;
-uint32_t flash_id;
+uint32_t flash_id, flash_size = 0x200000;
 uint8_t cmd_buf[BUF_SIZE];
 int spi_bus_ready(unsigned base) { return !fail_bus; }
 int spi_fifo_reset(unsigned base) { return 0; }
@@ -79,6 +79,13 @@ int main(void)
 		assert(flash_program_page(0x3100, (uint8_t*)data) && page == 0x3100);
 	}
 	assert(programs == 2);
+	assert(!flash_program_page(3, (const uint8_t*)data));
+	assert(!flash_program_page(flash_size, (const uint8_t*)data));
+	assert(!flash_erase_range(4,4096) && !flash_erase_range(4096,1));
+	assert(!flash_erase_range(0xfffff000U,8192));
+	sr1 = 3;
+	assert(!flash_write_enable());
+	sr1 = 0;
 	fail_rx = 1;
 	assert(!flash_wait_busy() && !flash_write_enable() && !flash_erase_chip());
 	assert(enc == 0x1234);
@@ -96,5 +103,8 @@ int main(void)
 	fifo = 0;
 	assert(hal_read_otp(256, 1, 4096, 0, 0) == 256);
 	assert(flash_erase_range(0, 65536 + 4096) && flash_erase_chip());
+	fail_bus = 1;
+	hal_spi_cmd(SPIFLASH_CMD_OTP_ENTRY);
+	assert(!flash_size && hal_read_otp(256, 1, 4096, 0, 0) == UINT32_MAX);
 	puts("NDS32 flash command and timeout tests passed");
 }

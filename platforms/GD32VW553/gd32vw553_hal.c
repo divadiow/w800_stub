@@ -195,6 +195,8 @@ void flash_init(void)
 
 int flash_program_page(uint32_t off, const uint8_t* data)
 {
+	if(!data || off % FLASH_PAGE_SIZE ||
+		!range_is_within(off, FLASH_PAGE_SIZE, 0, flash_size)) return 0;
 	gd32_fmc_unlock();
 	gd32_fmc_clear_operation_flags();
 
@@ -224,14 +226,19 @@ int flash_program_page(uint32_t off, const uint8_t* data)
 
 int flash_erase_range(uint32_t src, uint32_t len)
 {
+	if(src % FLASH_SECTOR_SIZE || len % FLASH_SECTOR_SIZE ||
+		!range_is_within(src, len, 0, flash_size)) return 0;
 	// The loader ROM takes a flash offset, using this fixed API table entry.
 	gd32_rom_flash_erase_fn erase = *(gd32_rom_flash_erase_fn*)(uintptr_t)GD32_ROM_FLASH_ERASE_SLOT;
+	if(!erase) return 0;
+	// The shared erase path verifies the result against the array.
 	(void)erase(src, (int)len);
 	return 1;
 }
 
 int flash_erase_chip(void)
 {
+	if(!flash_size) return 0;
 	gd32_fmc_unlock();
 	gd32_fmc_clear_operation_flags();
 
@@ -358,7 +365,13 @@ void Reset_Handler(void)
 	);
 	__asm volatile ("la sp, _sp");
 	__asm volatile ("csrci 0x320, 5");
+	__asm volatile ("tail gd32_start");
+}
 
+// Enter ordinary C only after the stack and global pointer are valid.
+__attribute__((used, noreturn))
+static void gd32_start(void)
+{
 	GD32_RCU_CTL |= GD32_RCU_IRC16MEN;
 	GD32_RCU_CFG0 &= ~GD32_RCU_CFG0_SCS;
 	GD32_RCU_CFG0 = 0u;
@@ -394,4 +407,5 @@ void Reset_Handler(void)
 	memset((void*)__bss_start__, 0, (__bss_end__ - __bss_start__));
 
 	main();
+	for(;;) {}
 }

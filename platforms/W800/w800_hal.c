@@ -1,5 +1,8 @@
 #include "../hal_generic.h"
 
+// The controller accepts only 25 flash address bits.
+#define W800_FLASH_LIMIT 0x02000000U
+
 static uint8_t crc_buf[sizeof(cmd_buf)] __attribute__((aligned(4)));
 
 static uint32_t w800_read_flash_jedec_id(void)
@@ -23,7 +26,7 @@ static void w800_flash_erase_sector(uint32_t off)
 {
 	w800_flash_write_enable();
 	REG32(W800_FLASH_CMD_ADDR) = 0x80000820U;
-	REG32(W800_FLASH_ADDR_REG) = off & 0x01FFFFFFU;
+	REG32(W800_FLASH_ADDR_REG) = off;
 	REG32(W800_FLASH_CMD_START) = W800_FLASH_CMD_START_BIT;
 }
 
@@ -31,7 +34,7 @@ static void w800_flash_erase_block(uint32_t off)
 {
 	w800_flash_write_enable();
 	REG32(W800_FLASH_CMD_ADDR) = 0x800008D8U;
-	REG32(W800_FLASH_ADDR_REG) = off & 0x01FFFFFFU;
+	REG32(W800_FLASH_ADDR_REG) = off;
 	REG32(W800_FLASH_CMD_START) = W800_FLASH_CMD_START_BIT;
 }
 
@@ -82,12 +85,20 @@ static int w800_read_factory_mac_at(uint32_t flash_off, uint8_t mac[6])
 	return (mac[0] & 1U) == 0U && any != 0U && all_ff != 0xFFU;
 }
 
-void uart_set_baud(uint32_t baud)
+int uart_try_set_baud(uint32_t baud)
 {
+	if(!baud || baud > APB_CLK / 16U) return 0;
 	uint32_t divisor_16ths = (APB_CLK + baud / 2U) / baud;
+	if(divisor_16ths > 0xfffffU) return 0;
 	uint32_t div = divisor_16ths / 16U - 1U;
 	uint32_t frac = divisor_16ths % 16U;
 	REG32(HR_UART0_BAUD_RATE_CTRL) = div | (frac << 16);
+	return 1;
+}
+
+void uart_set_baud(uint32_t baud)
+{
+	(void)uart_try_set_baud(baud);
 }
 
 void uart_init(void)
@@ -127,23 +138,23 @@ int8_t uart_getc_timeout(uint8_t* out, uint32_t loops)
 
 int flash_program_page(uint32_t off, const uint8_t* data)
 {
-	if(off < FLASH_WRITE_MIN_OFFSET || off % FLASH_PAGE_SIZE ||
+	if(!data || flash_size > W800_FLASH_LIMIT || off < FLASH_WRITE_MIN_OFFSET || off % FLASH_PAGE_SIZE ||
 		!range_is_within(off, FLASH_PAGE_SIZE, 0, flash_size)) return 0;
-	const alias_u32* words = (const alias_u32*)(const void*)data;
 	for(uint32_t i = 0U; i < FLASH_PAGE_SIZE / 4U; i++)
 	{
-		REG32(W800_RSA_SCRATCH_BASE + i * 4U) = words[i];
+		REG32(W800_RSA_SCRATCH_BASE + i * 4U) = load_le32(data + i * 4U);
 	}
 	w800_flash_write_enable();
 	REG32(W800_FLASH_CMD_ADDR) = 0x80FF9002U;
-	REG32(W800_FLASH_ADDR_REG) = off & 0x01FFFFFFU;
+	REG32(W800_FLASH_ADDR_REG) = off;
 	REG32(W800_FLASH_CMD_START) = W800_FLASH_CMD_START_BIT;
 	return 1;
 }
 
 int flash_erase_range(uint32_t off, uint32_t len)
 {
-	if(off < FLASH_WRITE_MIN_OFFSET || off % FLASH_SECTOR_SIZE || len % FLASH_SECTOR_SIZE ||
+	if(flash_size > W800_FLASH_LIMIT || off < FLASH_WRITE_MIN_OFFSET ||
+		off % FLASH_SECTOR_SIZE || len % FLASH_SECTOR_SIZE ||
 		!range_is_within(off, len, 0, flash_size)) return 0;
 	uint32_t end = off + len;
 	while(off < end)
@@ -158,20 +169,21 @@ int flash_erase_range(uint32_t off, uint32_t len)
 		{
 			w800_flash_erase_sector(off);
 		}
-		//if(!flash_range_is_erased(off, erase_size)) return 0;
 		off += erase_size;
 	}
 	return 1;
 }
 
-int flash_erase_chip()
+int flash_erase_chip(void)
 {
+	if(flash_size <= FLASH_WRITE_MIN_OFFSET) return 0;
 	return flash_erase_range(FLASH_WRITE_MIN_OFFSET, flash_size - FLASH_WRITE_MIN_OFFSET);
 }
 
 void flash_init(void)
 {
 	flash_id = w800_read_flash_jedec_id();
+	if(flash_size_from_jedec(flash_id) > W800_FLASH_LIMIT) flash_id = 0;
 }
 
 int crc32_memory(uint32_t addr, uint32_t len, uint32_t* result)
@@ -217,6 +229,14 @@ uint8_t get_chip_data(void)
 
 uint32_t hal_read_otp(uint32_t otp_block_size, uint32_t otp_block_count, uint32_t otp_interval, uint32_t otp_start_addr, uint32_t otp_mode)
 {
+	// Only direct security-register reads are implemented on W800.
+	if(otp_mode || flash_id == 0x1720c2U || flash_id == 0x1820c2U) return 0;
+	if(!otp_block_size || otp_block_size % 4U || !otp_block_count ||
+		otp_block_count > BUF_SIZE / otp_block_size ||
+		otp_start_addr > W800_FLASH_LIMIT - otp_block_size ||
+		(otp_block_count > 1U &&
+		 otp_interval > (W800_FLASH_LIMIT - otp_block_size - otp_start_addr) / (otp_block_count - 1U)))
+		return UINT32_MAX;
 	uint32_t out_offset = 0;
 	for(uint32_t blk = 0; blk < otp_block_count; ++blk)
 	{
@@ -226,8 +246,8 @@ uint32_t hal_read_otp(uint32_t otp_block_size, uint32_t otp_block_count, uint32_
 		while(remain > 0)
 		{
 			uint32_t len = remain > 4 ? 4 : remain;
-			REG32(W800_FLASH_CMD_ADDR) = (otp_mode ? 0x8000C003U : 0xBC00C048U) | (3 << 16);
-			REG32(W800_FLASH_ADDR_REG) = addr & 0x01FFFFFFU;
+			REG32(W800_FLASH_CMD_ADDR) = 0xBC00C048U | (3U << 16);
+			REG32(W800_FLASH_ADDR_REG) = addr;
 			REG32(W800_FLASH_CMD_START) = W800_FLASH_CMD_START_BIT;
 			delay_loops(5000);
 			WRITE_REG32(cmd_buf + out_offset, REG32(W800_RSA_SCRATCH_BASE));

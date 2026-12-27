@@ -65,13 +65,14 @@ void uart_init(void)
 
 int crc32_memory(uint32_t addr, uint32_t len, uint32_t* result)
 {
-	*result = ln_crc32_signle_cal((uint8_t*)addr, len);
+	if(!range_is_within(addr, len, FLASH_BASE, flash_size)) return 0;
+	*result = ln_crc32_signle_cal((uint8_t*)(uintptr_t)addr, len);
 	return 1;
 }
 
 uint16_t crc16_xmodem(const uint8_t* data, uint32_t len)
 {
-	return crc16_ccitt(data, len);
+	return crc16_ccitt((const char*)data, (int)len);
 }
 
 int read_efuse(void)
