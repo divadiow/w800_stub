@@ -6,40 +6,6 @@
 uint32_t SystemCoreClock = RDA_SYS_CLK_FREQUENCY_160M;
 uint32_t AHBBusClock = RDA_BUS_CLK_FREQUENCY_80M;
 
-static void wait_busy_down(void)
-{
-	while((READ_REG32(FLASH_CTL_STATUS_REG) & 1U) != 0U);
-}
-
-static void spi_wip_reset(void)
-{
-	do
-	{
-		WRITE_REG32(FLASH_CTL_TX_CMD_ADDR_REG, CMD_READ_STATUS_REGISTER);
-		wait_busy_down();
-	} while((READ_REG32(FLASH_CTL_RX_FIFO_DATA_REG) & 1U) != 0U);
-}
-
-static void spi_write_reset(void)
-{
-	WRITE_REG32(FLASH_CTL_TX_CMD_ADDR_REG, CMD_WRITE_ENABLE);
-	wait_busy_down();
-	do
-	{
-		WRITE_REG32(FLASH_CTL_TX_CMD_ADDR_REG, CMD_READ_STATUS_REGISTER);
-		wait_busy_down();
-	} while((READ_REG32(FLASH_CTL_RX_FIFO_DATA_REG) & 1U) != 0U);
-}
-
-static void flash_erase_4KB(uint32_t addr)
-{
-	spi_wip_reset();
-	spi_write_reset();
-	WRITE_REG32(FLASH_CTL_TX_CMD_ADDR_REG, CMD_4KB_SECTOR_ERASE | (addr << 8));
-	wait_busy_down();
-	spi_wip_reset();
-}
-
 int8_t uart_getc_timeout(uint8_t* out, uint32_t loops)
 {
 	while(loops--)
@@ -71,15 +37,6 @@ void uart_set_baud(uint32_t baud)
 	RDA_UART0->LCR |= (1 << 7); //enable load devisor register
 	RDA_UART0->DL2 = (baud_mod >> 1) + ((baud_mod - (baud_mod >> 1)) << 4);
 	RDA_UART0->LCR &= ~(1 << 7);// after loading, disable load devisor register
-}
-
-void flash_erase_64KB(uint32_t addr)
-{
-	spi_wip_reset();
-	spi_write_reset();
-	WRITE_REG32(FLASH_CTL_TX_CMD_ADDR_REG, CMD_64KB_BLOCK_ERASE | (addr << 8));
-	wait_busy_down();
-	spi_wip_reset();
 }
 
 static inline void wr_rf_usb_reg(unsigned char a, unsigned short d, int isusb)
@@ -115,115 +72,131 @@ void rda_ccfg_ck(void)
 	wr_rf_usb_reg(0xA4, val, 0);
 }
 
-static inline void spi_flash_flush_cache(void)
+/* Poll counts are upper bounds, not calibrated times. Whole-chip erase can
+ * take minutes, so its WIP budget is separate from page and block commands. */
+#ifndef RDA_CTL_POLLS
+#define RDA_CTL_POLLS          1000000U
+#define RDA_WEL_POLLS          10000U
+#define RDA_WIP_POLLS          20000000U
+#define RDA_CHIP_POLLS         500000000U
+#endif
+
+#define RDA_STATUS_WIP 1U
+#define RDA_STATUS_WEL 2U
+
+static int flash_fault(void)
 {
-	WRITE_REG32(0x40014004U, 1U);
-
-	delay_loops(8);
-
-	while(READ_REG32(0x40014004U) & 0x80000000U);
+	// A timeout may leave the array busy or cached data stale. Require reinitialization.
+	flash_size = 0;
+	return 0;
 }
 
-static void flash_write(uint32_t addr, const void* src, uint32_t len)
+static int wait_busy_down(void)
 {
-	const uint8_t* p = src;
+	for(uint32_t n = RDA_CTL_POLLS; n; --n)
+		if(!(READ_REG32(FLASH_CTL_STATUS_REG) & 1U)) return 1;
+	return flash_fault();
+}
 
-	while(len >= 256)
+static int spi_wait_status(uint32_t mask, uint32_t expected, uint32_t polls)
+{
+	while(polls--)
 	{
-		spi_wip_reset();
-		spi_write_reset();
-
-		for(unsigned i = 0; i < 256; i++) WRITE_REG8(FLASH_CTL_TX_FIFO_DATA_REG, *p++);
-
-		WRITE_REG32(FLASH_CTL_TX_BLOCK_SIZE_REG, 256 << 8);
-		WRITE_REG32(FLASH_CTL_TX_CMD_ADDR_REG, CMD_PAGE_PROGRAM | (addr << 8));
-
-		wait_busy_down();
-		spi_wip_reset();
-
-		addr += 256;
-		len -= 256;
+		WRITE_REG32(FLASH_CTL_TX_CMD_ADDR_REG, CMD_READ_STATUS_REGISTER);
+		if(!wait_busy_down()) return 0;
+		if((READ_REG32(FLASH_CTL_RX_FIFO_DATA_REG) & mask) == expected) return 1;
 	}
+	return flash_fault();
+}
 
-	if(len)
-	{
-		spi_wip_reset();
-		spi_write_reset();
+static int spi_wip_reset(void)
+{
+	return spi_wait_status(RDA_STATUS_WIP, 0, RDA_WIP_POLLS);
+}
 
-		for(uint32_t i = 0; i < len; i++) WRITE_REG8(FLASH_CTL_TX_FIFO_DATA_REG, *p++);
+static int spi_write_enable(void)
+{
+	if(!wait_busy_down() || !spi_wip_reset()) return 0;
+	WRITE_REG32(FLASH_CTL_TX_CMD_ADDR_REG, CMD_WRITE_ENABLE);
+	// The ROM polls WEL (0x1ddc). WIP clear alone cannot confirm WREN.
+	return wait_busy_down() &&
+		spi_wait_status(RDA_STATUS_WIP | RDA_STATUS_WEL, RDA_STATUS_WEL, RDA_WEL_POLLS);
+}
 
-		WRITE_REG32(FLASH_CTL_TX_BLOCK_SIZE_REG, len << 8);
-		WRITE_REG32(FLASH_CTL_TX_CMD_ADDR_REG, CMD_PAGE_PROGRAM | (addr << 8));
+static int spi_flash_flush_cache(void)
+{
+	WRITE_REG32(0x40014004U, 1U);
+	delay_loops(8);
+	for(uint32_t n = RDA_CTL_POLLS; n; --n)
+		if(!(READ_REG32(0x40014004U) & 0x80000000U)) return 1;
+	return flash_fault();
+}
 
-		wait_busy_down();
-		spi_wip_reset();
-	}
+static int flash_valid(uint32_t off, uint32_t len)
+{
+	return range_is_within(off, len, 0, MIN(flash_size, 1U << 24));
+}
+
+static int flash_write_page(uint32_t off, const uint8_t* data)
+{
+	if(!spi_write_enable()) return 0;
+	for(unsigned i = 0; i < FLASH_PAGE_SIZE; ++i)
+		WRITE_REG8(FLASH_CTL_TX_FIFO_DATA_REG, data[i]);
+	WRITE_REG32(FLASH_CTL_TX_BLOCK_SIZE_REG, FLASH_PAGE_SIZE << 8);
+	WRITE_REG32(FLASH_CTL_TX_CMD_ADDR_REG, CMD_PAGE_PROGRAM | (off << 8));
+	return wait_busy_down() && spi_wip_reset();
 }
 
 int flash_program_page(uint32_t off, const uint8_t* data)
 {
-	flash_write(off, data, FLASH_PAGE_SIZE);
-	spi_flash_flush_cache();
-	return 1;
+	if(!data || off % FLASH_PAGE_SIZE || !flash_valid(off, FLASH_PAGE_SIZE)) return 0;
+	return flash_write_page(off, data) && spi_flash_flush_cache();
 }
 
-int flash_erase_range(uint32_t src, uint32_t len)
+int flash_erase_range(uint32_t off, uint32_t len)
 {
-	uint32_t a4k, a64k, a64kend, a4kend, atmp;
-	if(len > 0x00)
+	if(off % FLASH_SECTOR_SIZE || len % FLASH_SECTOR_SIZE || !flash_valid(off, len)) return 0;
+	while(len)
 	{
-		a4k = ((uint32_t)src) & (~((0x01UL << 12) - 0x01UL));
-		a64k = ((uint32_t)src + (0x01UL << 16) - 0x01UL) & (~((0x01UL << 16) - 0x01UL));
-		a64kend = ((uint32_t)src + len) & (~((0x01UL << 16) - 0x01UL));
-		a4kend = ((uint32_t)src + len + (0x01UL << 12) - 0x01UL) & (~((0x01UL << 12) - 0x01UL));
-
-		for(atmp = a4k; atmp < a4kend; atmp += (0x01UL << 12))
-		{
-			if(a64kend > a64k)
-			{
-				if(atmp == a64k)
-				{
-					for(; atmp < a64kend; atmp += (0x01UL << 16))
-					{
-						flash_erase_64KB(atmp);
-					}
-					if(atmp == a4kend)
-						break;
-				}
-			}
-			flash_erase_4KB(atmp);
-		}
-		spi_flash_flush_cache();
+		bool block = !(off % FLASH_BLOCK_SIZE) && len >= FLASH_BLOCK_SIZE;
+		uint32_t size = block ? FLASH_BLOCK_SIZE : FLASH_SECTOR_SIZE;
+		uint32_t cmd = block ? CMD_64KB_BLOCK_ERASE : CMD_4KB_SECTOR_ERASE;
+		if(!spi_write_enable()) return 0;
+		WRITE_REG32(FLASH_CTL_TX_CMD_ADDR_REG, cmd | (off << 8));
+		if(!wait_busy_down() || !spi_wip_reset()) return 0;
+		off += size;
+		len -= size;
 	}
-	return 1;
+	return spi_flash_flush_cache();
 }
 
-int flash_erase_chip()
+int flash_erase_chip(void)
 {
-	memcpy(cmd_buf, (void*)FLASH_BASE, FLASH_SECTOR_SIZE);
-	spi_wip_reset();
-	spi_write_reset();
+	// The ROM boot partitions occupy sector zero. Take a fresh snapshot
+	// and verify the entire sector after restoring it through the controller.
+	if(flash_size <= FLASH_SECTOR_SIZE || flash_size > (1U << 24)) return 0;
+	if(!wait_busy_down() || !spi_wip_reset() || !spi_flash_flush_cache()) return 0;
+	memcpy(cmd_buf, (const void*)FLASH_BASE, FLASH_SECTOR_SIZE);
+	if(!spi_write_enable()) return 0;
 	WRITE_REG32(FLASH_CTL_TX_CMD_ADDR_REG, CMD_CHIP_ERASE);
-	wait_busy_down();
-	spi_wip_reset();
-	// Write partitions back, otherwise it would become unbootable unless flashed in ROM mode.
-	// Find ROM function address to write them ourselves?
-	flash_write(0, cmd_buf, FLASH_SECTOR_SIZE);
-	spi_flash_flush_cache();
+	if(!wait_busy_down() || !spi_wait_status(RDA_STATUS_WIP, 0, RDA_CHIP_POLLS)) return 0;
+	for(uint32_t i = 0; i < FLASH_SECTOR_SIZE; i += FLASH_PAGE_SIZE)
+		if(!flash_write_page(i, cmd_buf + i)) return 0;
+	if(!spi_flash_flush_cache()) return 0;
 	const volatile uint8_t* restored = (const volatile uint8_t*)FLASH_BASE;
 	for(uint32_t i = 0; i < FLASH_SECTOR_SIZE; ++i)
-		if(restored[i] != cmd_buf[i]) return 0;
+		if(restored[i] != cmd_buf[i]) return flash_fault();
 	return 1;
 }
 
 void flash_init(void)
 {
-	spi_wip_reset();
+	flash_id = 0;
+	if(!wait_busy_down() || !spi_wip_reset()) return;
 	WRITE_REG32(FLASH_CTL_TX_BLOCK_SIZE_REG, 3 << 8);
-	wait_busy_down();
-	spi_wip_reset();
+	if(!wait_busy_down() || !spi_wip_reset()) return;
 	WRITE_REG32(FLASH_CTL_TX_CMD_ADDR_REG, CMD_READ_FLASH_ID);
-	wait_busy_down();
+	if(!wait_busy_down()) return;
 	uint32_t status3 = READ_REG32(FLASH_CTL_RX_FIFO_DATA_REG);
 	uint32_t status4 = READ_REG32(FLASH_CTL_RX_FIFO_DATA_REG);
 	uint32_t status5 = READ_REG32(FLASH_CTL_RX_FIFO_DATA_REG);
@@ -238,10 +211,12 @@ static void rda_crc_start(uint32_t src, uint32_t len)
 	RDA_DMACFG->dma_ctrl = 0x08 | (TX_CRC_MODE << 28);
 }
 
-static void dma_wait(void)
+static int dma_wait(void)
 {
-	while((RDA_DMACFG->dma_int_out & AHB_DMA_DONE) == 0);
-	//RDA_DMACFG->dma_int_out &= ~AHB_DMA_DONE;
+	for(uint32_t polls = 10000000U; polls; --polls)
+		if(RDA_DMACFG->dma_int_out & AHB_DMA_DONE) return 1;
+	// The DMA source lives in the shared command buffer. Do not start another CRC.
+	return flash_fault();
 }
 
 int crc32_memory(uint32_t addr, uint32_t len, uint32_t* result)
@@ -275,7 +250,7 @@ int crc32_memory(uint32_t addr, uint32_t len, uint32_t* result)
 			memcpy(buf[cur], src, CRC_CHUNK_SIZE);
 			src += CRC_CHUNK_SIZE;
 
-			dma_wait();
+			if(!dma_wait()) return 0;
 			rda_crc_start((uint32_t)buf[cur], CRC_CHUNK_WORDS);
 
 			cur ^= 1;
@@ -284,11 +259,11 @@ int crc32_memory(uint32_t addr, uint32_t len, uint32_t* result)
 
 	uint32_t tail_words = tail >> 2;
 	if(tail) memcpy(buf[cur], src, tail);
-	if(dma_active) dma_wait();
+	if(dma_active && !dma_wait()) return 0;
 	if(tail_words)
 	{
 		rda_crc_start((uint32_t)buf[cur], tail_words);
-		dma_wait();
+		if(!dma_wait()) return 0;
 	}
 
 	// A byte-only tail still continues the CRC of all completed chunks.
@@ -354,6 +329,7 @@ int read_efuse(void)
 
 uint32_t hal_read_otp(uint32_t otp_block_size, uint32_t otp_block_count, uint32_t otp_interval, uint32_t otp_start_addr, uint32_t otp_mode)
 {
+	if(!flash_size || !wait_busy_down()) return 0;
 	uint32_t out_offset = 0;
 	for(uint32_t blk = 0; blk < otp_block_count; ++blk)
 	{
@@ -363,15 +339,15 @@ uint32_t hal_read_otp(uint32_t otp_block_size, uint32_t otp_block_count, uint32_
 		while(remain > 0)
 		{
 			uint32_t len = remain > 16 ? 16 : remain;
-			spi_wip_reset();
+			if(!spi_wip_reset()) return 0;
 			WRITE_REG32(FLASH_CTL_TX_BLOCK_SIZE_REG, len << 8);
-			wait_busy_down();
-			spi_wip_reset();
+			if(!wait_busy_down()) return 0;
+			if(!spi_wip_reset()) return 0;
 			WRITE_REG32(FLASH_CTL_TX_CMD_ADDR_REG, (otp_mode ? 0x03 : 0x48) | (addr << 8));
-			wait_busy_down();
+			if(!wait_busy_down()) return 0;
 			for(uint32_t i = 0; i < len; i++)
 				(cmd_buf + out_offset)[i] = READ_REG32(FLASH_CTL_RX_FIFO_DATA_REG) & 0xFF;
-			spi_wip_reset();
+			if(!spi_wip_reset()) return 0;
 			addr += len;
 			out_offset += len;
 			remain -= len;
@@ -380,13 +356,11 @@ uint32_t hal_read_otp(uint32_t otp_block_size, uint32_t otp_block_count, uint32_
 	return out_offset;
 }
 
-// untested
 void hal_spi_cmd(uint8_t cmd)
 {
-	spi_wip_reset();
+	if(!wait_busy_down() || !spi_wip_reset()) return;
 	WRITE_REG32(FLASH_CTL_TX_CMD_ADDR_REG, cmd);
-	wait_busy_down();
-	spi_wip_reset();
+	if(wait_busy_down()) spi_wip_reset();
 }
 
 uint8_t get_chip_data(void)

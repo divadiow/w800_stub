@@ -12,7 +12,8 @@ static uint32_t crc32_update_wire(uint32_t crc,uint8_t x){
 }
 static unsigned pending,immediate;
 static uint8_t *source;
-static void dma_wait(void){for(unsigned i=0;i<pending;i++)d.crc_out_val=crc32_update_wire(d.crc_out_val,source[i]);pending=0;}
+static int fail_dma;
+static int dma_wait(void){if(fail_dma) return 0;for(unsigned i=0;i<pending;i++)d.crc_out_val=crc32_update_wire(d.crc_out_val,source[i]);pending=0;return 1;}
 static void rda_crc_start(uint32_t p,uint32_t words){assert(!pending);source=(uint8_t*)(uintptr_t)p;pending=words*4;if(immediate)dma_wait();}
 #include "rda_extract.inc"
 int main(void){
@@ -30,6 +31,11 @@ int main(void){
        assert(!pending && got==~ref);
      }
    }
+ }
+ fail_dma=1; immediate=0;
+ for(unsigned len=4;len<=49152;len+=12287) {
+   uint32_t got=42; pending=0;
+   assert(!crc32_memory((uint32_t)(uintptr_t)srcbuf,len,&got) && got==42);
  }
  puts("RDA CRC passed with immediate and delayed DMA");
 }

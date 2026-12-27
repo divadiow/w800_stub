@@ -9,8 +9,9 @@
 #define READ_REG32(a) 0
 static uint32_t words[32],num;
 static uint8_t cmd_buf[512];
-static void spi_wip_reset(void){}
-static void wait_busy_down(void){}
+static uint32_t flash_size = 1U << 21;
+static int spi_wip_reset(void){return 1;}
+static int wait_busy_down(void){return 1;}
 #include "rda_otp.inc"
 int main(void){
  for(unsigned mode=0;mode<2;mode++){

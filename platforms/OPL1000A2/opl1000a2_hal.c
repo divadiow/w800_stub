@@ -27,56 +27,55 @@ void uart_set_baud(uint32_t baud)
 
 void flash_init(void)
 {
-	uint32_t flashId[3];
-	_Hal_Flash_ManufDeviceId(0, &flashId[0], &flashId[1], &flashId[2]);
+	uint32_t flashId[3] = { 0 };
+	flash_id = 0;
+	if(_Hal_Flash_ManufDeviceId(0, &flashId[0], &flashId[1], &flashId[2]) != 0) return;
 	flash_id = ((flashId[2] & 0xFF) << 16) | ((flashId[1] & 0xFF) << 8) | (flashId[0] & 0xFF);
+}
+
+/* The A2 ROM sends three address bytes and returns zero on success. */
+static int flash_valid(uint32_t off, size_t len)
+{
+	return len <= (1U << 24) && range_is_within(off, len, 0, MIN(flash_size, 1U << 24));
 }
 
 int flash_program_page(uint32_t off, const uint8_t* data)
 {
-	Hal_Flash_AddrProgram_Internal(0, off, 0, FLASH_PAGE_SIZE, (uint8_t*)data);
-	return 1;
+	if(!data || off % FLASH_PAGE_SIZE || !flash_valid(off, FLASH_PAGE_SIZE)) return 0;
+	return Hal_Flash_AddrProgram_Internal(0, off, 0, FLASH_PAGE_SIZE, (uint8_t*)data) == 0;
 }
 
 int flash_erase_range(uint32_t src, uint32_t len)
 {
-	if((src & 0x3) != 0)
-		return 0;
-	if(len == 0)
-		return 0;
-
-	uint32_t cur = src;
-	uint32_t end = src + len;
-
-	while(cur < end)
+	if(src % FLASH_SECTOR_SIZE || len % FLASH_SECTOR_SIZE || !flash_valid(src, len)) return 0;
+	while(len)
 	{
-		Hal_Flash_4KSectorAddrErase_Internal(0, cur);
-		cur += 0x1000U;
+		if(Hal_Flash_4KSectorAddrErase_Internal(0, src) != 0) return 0;
+		src += FLASH_SECTOR_SIZE;
+		len -= FLASH_SECTOR_SIZE;
 	}
-
 	return 1;
 }
 
-int flash_erase_chip()
+int flash_erase_chip(void)
 {
-	flash_erase_range(0, flash_size);
-	return 1;
+	return flash_erase_range(0, flash_size);
 }
 
 int stub_flash_read(void* dest, uint32_t off, size_t len)
 {
-	Hal_Flash_AddrRead_Internal(0, off, 0, len, dest);
-	return 1;
+	return dest && flash_valid(off, len) && Hal_Flash_AddrRead_Internal(0, off, 0, len, dest) == 0;
 }
 
 int crc32_memory(uint32_t addr, uint32_t len, uint32_t* result)
 {
+	if(!result || !flash_valid(addr, len)) return 0;
 	uint32_t crc = 0xFFFFFFFF;
 	while(len > 0)
 	{
 		uint32_t chunk = len > BUF_SIZE ? BUF_SIZE : len;
 		uint32_t remaining = chunk;
-		stub_flash_read(cmd_buf, addr, chunk);
+		if(!stub_flash_read(cmd_buf, addr, chunk)) return 0;
 		const uint8_t* p = cmd_buf;
 		while(remaining >= 4)
 		{
@@ -99,17 +98,18 @@ int sha256_memory_hardware(uint32_t addr, uint32_t len)
 {
 	uint8_t hash[32] = { 0 };
 	struct tc_sha256_state_struct ctx = { 0 };
-	tc_sha256_init(&ctx);
+	/* TinyCrypt returns one on success. The command handler reports errors for negative results. */
+	if(!flash_valid(addr, len) || !tc_sha256_init(&ctx)) return -1;
 	uint32_t remaining = len;
 	while(remaining > 0)
 	{
 		uint32_t chunk = remaining > BUF_SIZE ? BUF_SIZE : remaining;
-		stub_flash_read(cmd_buf, addr, chunk);
-		tc_sha256_update(&ctx, cmd_buf, chunk);
+		if(!stub_flash_read(cmd_buf, addr, chunk)) return -1;
+		if(!tc_sha256_update(&ctx, cmd_buf, chunk)) return -1;
 		addr += chunk;
 		remaining -= chunk;
 	}
-	tc_sha256_final(hash, &ctx);
+	if(!tc_sha256_final(hash, &ctx)) return -1;
 	memcpy(cmd_buf, hash, 32);
 	return 1;
 }
