@@ -25,9 +25,10 @@ static uint8_t receive(uint32_t reg);
 static uint32_t regs[16], id = 0x1340ef;
 static uint8_t nor[1 << 19], packet[260], reply[4096];
 static unsigned sent, received, needed, busy, writes, setups, exchanges, fail_read;
+static unsigned array_reads, array_bytes, tx_polls;
 static int selected, active, wel, injected;
 enum { RESET = 1, FIFO, NO_TC, NO_RX, NO_TX, NO_WEL, STUCK_BUSY, EXIT_FAIL,
-       OVERRUN, UNDERRUN, RX_ERROR, TX_ERROR };
+       OVERRUN, UNDERRUN, RX_ERROR, TX_ERROR, LOST_PROGRAM, DIRTY_ERASE };
 
 void xr_spi_setup(void)
 {
@@ -63,6 +64,8 @@ static void finish(void)
 		case 0x0b: case 0x48:
 			assert(sent == 5 && packet[4] == 0 && needed);
 			assert(a <= sizeof(nor) - needed);
+			++array_reads;
+			array_bytes += needed;
 			memcpy(reply, nor+a, needed);
 			if(fail_read && !--fail_read) regs[XR_SPI_STA/4] |= 1U << 9;
 			break;
@@ -78,12 +81,14 @@ static void finish(void)
 			if(packet[0] == 2)
 			{
 				assert(sent == 260 && a % 256 == 0 && a <= sizeof(nor)-256);
-				for(unsigned i = 0; i < 256; i++) nor[a+i] &= packet[4+i];
+				if(injected != LOST_PROGRAM)
+					for(unsigned i = 0; i < 256; i++) nor[a+i] &= packet[4+i];
 			}
 			else if(packet[0] == 0x20)
 			{
 				assert(sent == 4 && a % 4096 == 0 && a <= sizeof(nor)-4096);
 				memset(nor+a, 255, 4096);
+				if(injected == DIRTY_ERASE) nor[a+256] = 0;
 			}
 			else { assert(sent == 1); memset(nor, 255, sizeof(nor)); }
 			break;
@@ -115,6 +120,7 @@ static uint32_t read32(uint32_t r)
 	assert(r % 4 == 0 && r < sizeof(regs));
 	if(r == XR_SPI_FST)
 	{
+		if(active && packet[0] == 2) ++tx_polls;
 		if(injected == NO_TX) return 64U << 16;
 		if(injected == NO_RX) return 0;
 		return MIN(needed - received, 64U);
@@ -144,7 +150,7 @@ static void write32(uint32_t r, uint32_t value)
 			++exchanges;
 			active = 1;
 			finish();
-			if(injected >= OVERRUN) regs[XR_SPI_STA/4] |= 1U << (8 + injected - OVERRUN);
+			if(injected >= OVERRUN && injected <= TX_ERROR) regs[XR_SPI_STA/4] |= 1U << (8 + injected - OVERRUN);
 			value &= ~XR_TCTRL_XCH;
 		}
 	}
@@ -185,6 +191,60 @@ static void boot(void)
 	assert(flash_size == sizeof(nor));
 }
 
+#if PLATFORM_XR806
+static void test_sector_writer(void)
+{
+	uint8_t data[4096];
+	// One sector, four XMODEM-sized chunks. Verify every page once,
+	// including skipped FF pages, without a separate erase scan.
+	for(unsigned pages = 0; pages <= 16; pages += 8)
+	{
+		unsigned stride = pages == 16 ? 256 : 512;
+		memset(nor, 0, sizeof(data));
+		memset(data, 255, sizeof(data));
+		for(unsigned i = 0; i < pages; ++i)
+			memset(data + i * stride, i, 256);
+		unsigned before = writes, initial = setups;
+		array_reads = array_bytes = tx_polls = 0;
+		flash_writer_t w = { .expected_len = sizeof(data) };
+		for(unsigned i = 0; i < sizeof(data); i += 1024)
+			assert(flash_writer_put_buffer(&w, data+i, 1024));
+		assert(!memcmp(nor, data, sizeof(data)) && !selected && !busy && !wel);
+		assert(writes - before == 1 + pages);
+		assert(array_reads == 16 && array_bytes == sizeof(data));
+		// 64 preloaded, then 196 bytes in four refills with an empty FIFO.
+		assert(tx_polls == 4 * pages);
+#ifdef XR_SPI_KEEP_OPEN
+		assert(setups == initial);
+#else
+		assert(setups - initial == 17);
+#endif
+	}
+
+	// The first page is programmed, the next is FF and must still be checked.
+	memset(data, 255, sizeof(data));
+	memset(data, 0x5a, 256);
+	const struct { int fault; unsigned read_error, pages; } cases[] = {
+		{ LOST_PROGRAM, 0, 1 }, { DIRTY_ERASE, 0, 2 },
+		{ 0, 1, 1 }, { 0, 2, 2 }
+	};
+	for(unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i)
+	{
+		boot();
+		injected = cases[i].fault;
+		fail_read = cases[i].read_error;
+		array_reads = 0;
+		flash_writer_t w = { .expected_len = sizeof(data) };
+		unsigned before = writes;
+		// Stop at the bad page. A later access could mask an ignored SPI error.
+		assert(!flash_writer_put_buffer(&w, data, 256 * cases[i].pages));
+		assert(writes - before == 2 && array_reads == cases[i].pages);
+		assert(!selected && !busy && !wel && !fail_read);
+	}
+	boot();
+}
+#endif
+
 int main(int argc, char** argv)
 {
 	(void)argv;
@@ -217,6 +277,9 @@ int main(int argc, char** argv)
 	assert(setups == 6);
 #else
 	assert(setups == 1);
+#endif
+#if PLATFORM_XR806
+	test_sector_writer();
 #endif
 	CE_GATE = 0x100;
 	CE_FCSR = 0;

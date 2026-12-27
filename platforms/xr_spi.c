@@ -81,7 +81,13 @@ static bool exchange(const uint8_t* tx, uint32_t nt, uint8_t* rx, uint32_t nr)
 		uint32_t levels = rd(XR_SPI_FST);
 		if(sent < nt && ((levels >> 16) & 255U) < XR_FIFO_SIZE)
 		{
+#if PLATFORM_XR806
+			// Only this CPU feeds TX. Space reported by FST can only grow.
+			uint32_t count = MIN(nt - sent, XR_FIFO_SIZE - ((levels >> 16) & 255U));
+			while(count--) WRITE_REG8(XR_SPI0_BASE + XR_SPI_TXD, tx[sent++]);
+#else
 			WRITE_REG8(XR_SPI0_BASE + XR_SPI_TXD, tx[sent++]);
+#endif
 			polls = XR_POLL_LIMIT;
 		}
 		else if(nr && (levels & 255U))
@@ -169,12 +175,22 @@ static bool valid(uint32_t off, uint32_t len)
 		range_is_within(off, len, 0, flash_size);
 }
 
+static bool read_data(uint8_t op, uint32_t off, uint8_t* dst, uint32_t len);
+
 int flash_program_page(uint32_t off, const uint8_t* data)
 {
 	if(!valid(off, FLASH_PAGE_SIZE) || off % FLASH_PAGE_SIZE || !prepare()) return 0;
 	uint8_t packet[4 + FLASH_PAGE_SIZE] = { 2, off >> 16, off >> 8, off };
 	memcpy(packet + 4, data, FLASH_PAGE_SIZE);
+#if PLATFORM_XR806
+	// mutate has waited for WIP to clear. Verify before reopening SPI0.
+	if(!mutate(packet, sizeof(packet)) || !read_data(0x0B, off, packet, FLASH_PAGE_SIZE)) return 0;
+	for(unsigned i = 0; i < FLASH_PAGE_SIZE; ++i)
+		if(packet[i] != data[i]) return 0;
+	return 1;
+#else
 	return mutate(packet, sizeof(packet));
+#endif
 }
 
 int flash_erase_range(uint32_t off, uint32_t len)

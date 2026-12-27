@@ -410,8 +410,23 @@ static int flash_erase_checked(uint32_t off, uint32_t len)
 	return flash_erase_range(off, len) && flash_blank(off, len);
 }
 
+static int flash_erase_for_write(uint32_t off)
+{
+#if PLATFORM_XR806
+	// Check the final contents of every page, including skipped FF pages.
+	// Standalone erase commands still verify the entire erased range.
+	return flash_erase_range(off, FLASH_SECTOR_SIZE);
+#else
+	return flash_erase_checked(off, FLASH_SECTOR_SIZE);
+#endif
+}
+
 static int flash_program_checked(uint32_t off, const uint8_t* page)
 {
+#if PLATFORM_XR806
+	if(buffer_is_erased(page, FLASH_PAGE_SIZE)) return flash_blank(off, FLASH_PAGE_SIZE);
+	return flash_program_page(off, page); // HAL reads back on the same SPI setup.
+#else
 	if(buffer_is_erased(page, FLASH_PAGE_SIZE)) return 1;
 	if(!flash_program_page(off, page)) return 0;
 	uint32_t words[FLASH_PAGE_SIZE / 4];
@@ -419,6 +434,7 @@ static int flash_program_checked(uint32_t off, const uint8_t* page)
 	for(uint32_t i = 0; i < FLASH_PAGE_SIZE; ++i)
 		if(((const uint8_t*)words)[i] != page[i]) return 0;
 	return 1;
+#endif
 }
 
 static int flash_writer_put_buffer(void* ctx, const uint8_t* buffer, uint32_t len)
@@ -450,7 +466,7 @@ static int flash_writer_put_buffer(void* ctx, const uint8_t* buffer, uint32_t le
 			memcpy(sector + (flash->written - tail_start), buffer, len);
 			flash->written += len;
 			if(flash->written < flash->expected_len) return 1;
-			if(!flash_erase_checked(off, FLASH_SECTOR_SIZE)) return 0;
+			if(!flash_erase_for_write(off)) return 0;
 			for(uint32_t i = 0; i < FLASH_SECTOR_SIZE; i += FLASH_PAGE_SIZE)
 				if(!flash_program_checked(off + i, sector + i)) return 0;
 			return 1;
@@ -460,7 +476,7 @@ static int flash_writer_put_buffer(void* ctx, const uint8_t* buffer, uint32_t le
 			flash->page_start = flash->off + flash->written;
 			if((flash->page_start & (FLASH_SECTOR_SIZE - 1U)) == 0U)
 			{
-				if(!flash_erase_checked(flash->page_start, FLASH_SECTOR_SIZE)) return 0;
+				if(!flash_erase_for_write(flash->page_start)) return 0;
 			}
 		}
 
