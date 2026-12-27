@@ -285,7 +285,7 @@ int sha256_memory_hardware(uint32_t addr, uint32_t len)
 	while(GD32_HAU_STATUS & GD32_HAU_BUSY)
 	{
 		if(--remaining == 0)
-			return 0;
+			return -1;
 	}
 
 	// Digest registers 5 through 7 live in the extended output bank.

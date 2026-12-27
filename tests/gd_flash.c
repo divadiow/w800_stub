@@ -32,11 +32,31 @@ static gd32_rom_flash_erase_fn erase_slot = mock_erase;
 #define gd32_fmc_unlock() (++unlocks)
 #define gd32_fmc_lock() (++locks)
 #define gd32_fmc_clear_operation_flags() ((void)0)
+static uint32_t hau[0x330 / 4], reset;
+uint8_t cmd_buf[BUF_SIZE];
+#undef GD32_RCU_AHB2RST
+#define GD32_RCU_AHB2RST reset
+#undef REG32
+#define REG32(addr) hau[((addr) - GD32_HAU_BASE) / 4]
+#undef GD32_HAU_TIMEOUT
+#define GD32_HAU_TIMEOUT 10
 #include "gd_flash.inc"
 
 int main(void)
 {
 	uint8_t page[257];
+	flash[0] = 0x04030201;
+	GD32_HAU_STATUS = GD32_HAU_BUSY;
+	memset(cmd_buf, 0x55, 32);
+	assert(sha256_memory_hardware((uintptr_t)flash, 3) == -1);
+	for(unsigned i = 0; i < 32; i++) assert(cmd_buf[i] == 0x55);
+	assert(GD32_HAU_INPUT == 0x030201 && (GD32_HAU_CONFIG & 31) == 24);
+	GD32_HAU_STATUS = 0;
+	GD32_HAU_DIGEST(0) = 0x89abcdef;
+	GD32_HAU_DIGEST_EXT(2) = 0x12345678;
+	assert(sha256_memory_hardware((uintptr_t)flash, 4) == 1);
+	assert(cmd_buf[0] == 0x89 && cmd_buf[3] == 0xef && cmd_buf[28] == 0x12 && cmd_buf[31] == 0x78);
+	flash[0] = 0;
 	for(unsigned i = 0; i < sizeof(page); ++i) page[i] = (uint8_t)(i + 27);
 	for(unsigned i = 0; i < 2; ++i)
 	{
