@@ -26,11 +26,13 @@ Command `0x09` uses [one driver](../platforms/xr_sha.c) in all six builds. The C
 | XR809 | [hal_crypto.c](https://github.com/XradioTech/XR809SDK/blob/a3ec55fffe1678b9433be96b1f82fd82872cdc85/src/driver/chip/hal_crypto.c#L1823) | [sha256_alt.c](https://github.com/XradioTech/XR809SDK/blob/a3ec55fffe1678b9433be96b1f82fd82872cdc85/src/net/mbedtls-2.2.0/library/sha256_alt.c#L124) |
 | XR872 | [hal_crypto.c](https://github.com/XradioTech/xradio-skylark-sdk/blob/16624d54180928ce0cad083345273caee232ece3/src/driver/chip/hal_crypto.c#L1712) | [sha256_alt.c](https://github.com/XradioTech/xradio-skylark-sdk/blob/16624d54180928ce0cad083345273caee232ece3/src/net/mbedtls-2.2.0/library/sha256_alt.c#L124) |
 
-The stub uses undivided HFCLK to avoid depending on a particular PLL configuration. The SDK normally divides DEVCLK toward 80 MHz. A stalled FIFO, failed SPI read or missing completion returns an error. The next request resets the CE. There is no software fallback.
+XR806 now selects DEVCLK while the module clock is gated and uses a divisor of 1, 2 or 3 to stay at or below 80 MHz. The [SDK clock setup](https://github.com/openshwprojects/OpenXR806/blob/3113bbb32f8378206f52d72406aa123a1368bfec/src/driver/chip/hal_crypto.c#L775-L801) targets 80 MHz. With the PLL off, and on XR809 and XR872, the stub uses undivided HFCLK. The driver follows the [SDK control and read sequence](https://github.com/openshwprojects/OpenXR806/blob/3113bbb32f8378206f52d72406aa123a1368bfec/src/driver/chip/hal_crypto.c#L397-L458), selecting the FIPS IV after enable and reading MD7 down to MD0.
+
+Build 19 could send a successful 32-byte zero digest when the CE signalled completion with all eight registers zero. The model reproduces that response. It cannot determine what caused the zero hash reported on XR806. The driver now treats an all-zero result as a hardware failure. That case, a stalled FIFO, a failed SPI read and missing completion all return status 1 with no digest. The next request resets the CE. There is no software fallback.
 
 ## Offline regression cases
 
-The [CPU tests](rom/xr_smoke.py) boot the six images on the supported pad configurations and exercise every advertised command across normal and supplemental runs. The CE model checks the exact padded input, including 55/56, 63/64/65 and 4096/4097-byte boundaries, and supplies reference digest words from Python hashlib. It also checks timeouts and recovery within the same boot. It cannot establish physical CE timing or throughput.
+The [CPU tests](rom/xr_smoke.py) boot the six images on the supported pad configurations and exercise every advertised command across normal and supplemental runs. The CE model checks the exact padded input, including 55/56, 63/64/65 and 4096/4097-byte boundaries, and supplies reference digest words from Python hashlib. It also checks timeouts, zero output after completion and recovery within the same boot. It cannot establish physical CE timing or throughput.
 
 ## What the ROM actually does
 

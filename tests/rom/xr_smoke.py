@@ -84,7 +84,8 @@ class HashEngine:
     # XR806/809/872 hal_crypto.h places MD5..7 away from MD0..4.
     MD = (0x4C, 0x50, 0x54, 0x58, 0x5C, 0xA0, 0xA4, 0xA8)
 
-    def __init__(self):
+    def __init__(self, chip):
+        self.chip = chip
         self.cases = deque()
         self.reset = self.active = self.stopping = False
 
@@ -108,23 +109,36 @@ class HashEngine:
             self.done = self.polls > 1 and self.fault != 'end'
             return int(self.done) << 11
         check(self.done and reg in self.MD, f'premature or unknown CE read {reg:#x}')
-        self.reads.add(reg)
+        check(reg == self.MD[7 - len(self.reads)], 'expected SDK MD7..MD0 order')
+        self.reads.append(reg)
+        if self.fault == 'zero':
+            return 0
         return struct.unpack_from('<I', self.digest, 4 * self.MD.index(reg))[0]
 
     def write(self, reg, value, rd):
-        if reg == 0 and value == 0x61:
-            check(self.reset and not self.active and self.cases, 'unexpected CE start or missing reset')
+        if reg == 0 and not value and not self.active:
+            check(self.reset and self.cases, 'unexpected CE start or missing reset')
             check(rd(CCM + 4) & rd(CCM + 8) & 4, 'CE clock gated or in reset')
-            check(rd(CCM + 0x2C) == 0x80000000, 'CE requires undivided HFCLK')
+            clock = 0x80000000
+            if self.chip == 'XR806' and rd(0x40040020) & (1 << 31):
+                dev = rd(0x40040034)
+                hz = 960000000 // (4 + ((dev >> 8) & 7)) // (1 + (dev & 15))
+                clock |= 1 << 24
+                clock |= 2 if hz > 160000000 else (1 << 16 if hz > 80000000 else 0)
+            check(rd(CCM + 0x2C) == clock, 'wrong CE clock')
             self.padded, self.digest, self.fault = self.cases.popleft()
             self.reset = False
             self.active = True
-            self.pos = self.polls = 0
+            self.pos = self.polls = self.starts = 0
             self.ready = self.finishing = self.done = False
-            self.reads = set()
+            self.reads = []
             return
         check(self.active, 'CE write outside a hash request')
-        if reg == 0x200:
+        if reg == 0 and value == 0x61:
+            check(not self.pos and self.starts < 2, 'unexpected CE control write')
+            self.starts += 1
+        elif reg == 0x200:
+            check(self.starts == 2, 'missing CE enable or FIPS IV selection')
             check(self.ready and not self.finishing, 'CE FIFO write while full or finished')
             check(struct.pack('<I', value) == self.padded[self.pos:self.pos + 4],
                   f'wrong CE input at offset {self.pos}')
@@ -135,11 +149,11 @@ class HashEngine:
             self.finishing = True
             self.polls = 0
         elif reg == 0 and value == 0:
-            if self.fault:
+            if self.fault in ('fifo', 'end'):
                 check(self.polls > 2 and not self.reads and
                       (self.finishing if self.fault == 'end' else self.pos == 4), 'CE timeout path')
             else:
-                check(self.reads == set(self.MD), 'missing CE digest registers')
+                check(self.reads == list(reversed(self.MD)), 'missing CE digest registers')
             self.active = False
             self.stopping = True
         else:
@@ -228,7 +242,7 @@ def run(chip, image, rom, package, minimal, xmodem, supplement=False):
     request(0x03, span, data[:1024])
     expected.extend(wire(0x03, data[1024:], 0))
     request(0x8F, span, struct.pack('<I', zlib.crc32(data)))
-    engine = HashEngine()
+    engine = HashEngine(chip)
 
     def digest(size, fault=None):
         reply = engine.expect(fake_flash(offset, size), fault)
@@ -237,6 +251,7 @@ def run(chip, image, rom, package, minimal, xmodem, supplement=False):
     if supplement:
         digest(63, 'fifo')
         digest(64, 'end')
+        digest(55, 'zero')  # completion signalled but every MD register reads zero
         digest(65)  # recovery without rebooting
     elif package == 0:
         request(0x09, span[:-1], status=4)

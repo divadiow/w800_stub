@@ -32,18 +32,12 @@ static uint32_t baud_divisor(uint32_t hz, uint32_t baud)
 
 int uart_try_set_baud(uint32_t baud)
 {
-	// Prefer undivided DEVCLK at startup and on every baud change. The
-	// v3 ROM at 0x3384 decodes the two PLL factors as M + 4 and N + 1.
+	// Prefer undivided DEVCLK at startup and on every baud change.
 	uint32_t old = READ_REG32(XR_CCM_APBS_CLKCFG);
 	uint32_t clock = old & ~0x0303000fU;
 	uint32_t div = 0;
 	if(READ_REG32(XR_PRCM_SYS_PLL_CTRL) & (1U << 31))
-	{
-		uint32_t dev = READ_REG32(XR_PRCM_DEV_CLK_CTRL);
-		uint32_t m = ((dev >> 8) & 7U) + 4U;
-		uint32_t n = (dev & 15U) + 1U;
-		div = baud_divisor(XR_SYS_PLL_CLOCK / (m * n), baud);
-	}
+		div = baud_divisor(xr806_devclk(READ_REG32(XR_PRCM_DEV_CLK_CTRL)), baud);
 	if(div)
 		clock |= XR_APBS_SRC_DEVCLK;
 	else

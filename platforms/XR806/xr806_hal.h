@@ -60,6 +60,14 @@ typedef struct
 #define XR_SYS_PLL_CLOCK       960000000
 #define XR_APBS_SRC_DEVCLK     (1 << 24)
 
+// BROM v3 at 0x3384 decodes the two PLL factors as M + 4 and N + 1.
+static inline uint32_t xr806_devclk(uint32_t dev)
+{
+	uint32_t m = ((dev >> 8) & 7U) + 4U;
+	uint32_t n = (dev & 15U) + 1U;
+	return XR_SYS_PLL_CLOCK / (m * n);
+}
+
 #define XR_EFUSE_BASE        0x40043C00
 
 #endif

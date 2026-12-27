@@ -227,6 +227,11 @@ int main(int argc, char** argv)
 	assert(sha256_memory_hardware(1, 56) < 0);
 	assert(!CE_CTL && !CE_MCLK && CE_GATE == 0x100);
 	CE_ICSR = CE_HASH_DONE;
+	for(unsigned i = 0; i < 8; ++i)
+		ce[(i < 5 ? 0x4c : 0xa0 - 20)/4 + i] = 0;
+	assert(sha256_memory_hardware(1, 55) < 0);
+	assert(!CE_CTL && !CE_MCLK && CE_GATE == 0x100);
+	ce[0xa8/4] = 1; // MD7 alone is nonzero. Check the entire result.
 	assert(sha256_memory_hardware(1, 4097) == 1);
 	assert(!CE_CTL && !CE_MCLK && CE_GATE == 0x100);
 
