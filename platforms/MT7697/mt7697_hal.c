@@ -519,7 +519,8 @@ void Reset_Handler(void)
 	__asm volatile ("cpsid i\n"
 	                "ldr r0, =__StackTop\n"
 	                "msr msp, r0\n"
-	                "b stub_start");
+	                "b stub_start\n"
+	                ".ltorg");
 }
 
 __attribute__((used, noinline, noreturn))
