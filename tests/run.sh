@@ -113,6 +113,7 @@ sed -n '/^void flash_init(/,/^uint8_t get_chip_data(/{ /^uint8_t get_chip_data(/
 "$t/opl_flash"
 
 bash tests/realtek.sh
+bash tests/rtl_extra.sh
 
 sed -n '/^#ifndef RDA_CTL_POLLS/,/^static void rda_crc_start(/{ /^static void rda_crc_start(/!p; }' "$rda" >"$t/rda_flash.inc"
 "${cc[@]}" -DPLATFORM_RDA5981=1 tests/rda_flash.c -o "$t/rda_flash"

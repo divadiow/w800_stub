@@ -191,13 +191,15 @@ void spic_config_auto_mode(phal_spic_adaptor_t phal_spic_adaptor)
 
 void flash_init(void)
 {
+	flash_id = 0;
 	memset(&hal_spic_adaptor, 0, sizeof(hal_spic_adaptor));
-	//uint32_t boot_cfg = READ_REG32(0x40000038);
-	//uint8_t boot_mode = (boot_cfg & 0x10) ? SpicQuadIOMode : SpicOneIOMode;
-	//uint8_t pin_sel = (boot_cfg >> 5) & 0x3;
-	//spic_init(&hal_spic_adaptor, boot_mode, &spic_flash_pins[pin_sel]);
+	// Retain the loader's pinmux. The ROM probes the ID and installs the
+	// device and command pointers that auto mode dereferences. Use 1-1-1
+	// so the stub does not need to alter the flash quad-enable bit.
+	if(hal_spic_stubs.spic_init_setting(&hal_spic_adaptor, SpicOneIOMode) != HAL_OK ||
+		!hal_spic_adaptor.spic_dev || !hal_spic_adaptor.cmd) return;
 	spic_config_auto_mode(&hal_spic_adaptor);
-	hal_flash_stubs.hal_flash_read_id(&hal_spic_adaptor);
+	hal_spic_stubs.spic_config_user_mode(&hal_spic_adaptor);
 	memcpy(&flash_id, hal_spic_adaptor.flash_id, 3);
 }
 

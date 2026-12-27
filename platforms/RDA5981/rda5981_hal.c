@@ -372,21 +372,30 @@ uint8_t get_chip_data(void)
 
 extern int main(void);
 
-__attribute__((section(".Reset_Handler"), used, naked))
+// The compiler may spill locals before a C statement that changes MSP.
+// Set the stack before entering any ordinary C code.
+__attribute__((section(".Reset_Handler"), used, naked, noreturn))
 void Reset_Handler(void)
 {
-	__asm volatile("cpsid i");
+	__asm volatile ("cpsid i\n"
+	                "ldr r0, =__StackTop\n"
+	                "msr msp, r0\n"
+	                "b stub_start");
+}
+
+__attribute__((used, noinline, noreturn))
+static void stub_start(void)
+{
 #ifdef __ARM_FP
 	OR_REG32(0xE000ED88, 0xF << 20);
 #endif
 	extern uint8_t __bss_start__[];
 	extern uint8_t __bss_end__[];
-	extern uint8_t __StackTop[];
-	__asm volatile ("msr msp, %0\n" :: "r" (__StackTop));
 	memset((void*)__bss_start__, 0, (__bss_end__ - __bss_start__));
 	void rda_ccfg_ck(void);
 	rda_ccfg_ck();
 	// enable dma clock
 	RDA_SCU->CLKGATE0 |= (1 << 18);
 	main();
+	for(;;) {}
 }

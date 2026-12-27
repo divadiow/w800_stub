@@ -511,16 +511,25 @@ void set_cpu_freq_192mhz(void)
 extern int main(void);
 extern uint8_t __StackTop[];
 
-__attribute__((section(".Reset_Handler"), used, naked))
+// The compiler may spill locals before a C statement that changes MSP.
+// Set the stack before entering any ordinary C code.
+__attribute__((section(".Reset_Handler"), used, naked, noreturn))
 void Reset_Handler(void)
 {
-	__asm volatile("cpsid i");
+	__asm volatile ("cpsid i\n"
+	                "ldr r0, =__StackTop\n"
+	                "msr msp, r0\n"
+	                "b stub_start");
+}
+
+__attribute__((used, noinline, noreturn))
+static void stub_start(void)
+{
 #ifdef __ARM_FP
 	OR_REG32(0xE000ED88, 0xF << 20);
 #endif
 	extern uint8_t __bss_start__[];
 	extern uint8_t __bss_end__[];
-	__asm volatile ("msr msp, %0\n" :: "r" (__StackTop));
 
 	memset((void*)__bss_start__, 0, (__bss_end__ - __bss_start__));
 
@@ -574,6 +583,7 @@ void Reset_Handler(void)
 	*CACHE_OP_BASE = CACHE_INVALIDATE_ALL;
 
 	main();
+	for(;;) {}
 }
 
 void ExpDefHandler(void)

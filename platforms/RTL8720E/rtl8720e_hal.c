@@ -659,12 +659,21 @@ void BOOT_SOC_ClkSet(void)
 
 extern int main(void);
 
-__attribute__((used)) void flasher_stub(void)
+// The compiler may spill locals before a C statement that changes MSP.
+// Set the stack before entering any ordinary C code.
+__attribute__((used, naked, noreturn))
+void flasher_stub(void)
+{
+	__asm volatile ("cpsid i\n"
+	                "ldr r0, =__StackTop\n"
+	                "msr msp, r0\n"
+	                "b stub_start");
+}
+
+__attribute__((used, noinline, noreturn))
+static void stub_start(void)
 {
 	WATCHDOG_REFRESH();
-	__asm volatile ("cpsid i" : : : "memory");
-	extern uint8_t __StackTop[];
-	__asm volatile ("msr msp, %0\n" :: "r" (__StackTop));
 #if !defined(NO_MINIZ_COMPRESSION) && !defined(NO_MINIZ_DECOMPRESSION)
 	BOOT_SOC_ClkSet();
 #endif
@@ -675,6 +684,7 @@ __attribute__((used)) void flasher_stub(void)
 	CRYPTO_SHA_Init(NULL);
 
 	main();
+	for(;;) {}
 }
 
 __attribute__((section(".image1.entry.data"), used))
