@@ -11,11 +11,10 @@ for platform in ECR6600 TR6260 W800 RTL8710C RTL8720E XR806; do
     mkdir "$tmp/platforms/$platform"
     cp platforms/"$platform"/*.{c,ld} platforms/"$platform"/Makefile "$tmp/platforms/$platform/"
 done
-cp platforms/{hal_generic,xr_spi}.c "$tmp/platforms/"
+cp platforms/{hal_generic,xr_spi,xr_start,xr_sha}.c "$tmp/platforms/"
 cp platforms/ECR6600/start.S "$tmp/platforms/ECR6600/"
 cp platforms/W800/{start.S,make_w800_image.py} "$tmp/platforms/W800/"
 cp platforms/TR6260/generate-tr6260-header.py "$tmp/platforms/TR6260/"
-cp platforms/XR806/startup.S "$tmp/platforms/XR806/"
 cd "$tmp"
 touch platforms/RTL8710C/hal_crypto_lib_soc_is.o src/{source,assembly}.h
 # Tiny local archives prove that the actual prebuild ran before parallel compiles.
@@ -97,27 +96,22 @@ test ! -s log
 build W800
 build W800
 test ! -s log
-touch src/source.h
-build W800
+# Pretend each prerequisite changed. Rapid touches can share an mtime.
+build W800 -W src/source.h
 test "$(grep '^compile' log)" = 'compile src/flasher_stub.c'
-touch src/assembly.h
-build W800
+build W800 -W src/assembly.h
 test "$(grep '^compile' log)" = 'compile platforms/W800/start.S'
-touch platforms/W800/stub.ld
-build W800
+build W800 -W platforms/W800/stub.ld
 test "$(cat log)" = 'link build/W800/W800_stub.elf'
-touch platforms/W800/make_w800_image.py
-build W800
+build W800 -W platforms/W800/make_w800_image.py
 test ! -s log
 grep -q 'Producing stub' output
 build TR6260
-touch platforms/TR6260/generate-tr6260-header.py
-build TR6260
+build TR6260 -W platforms/TR6260/generate-tr6260-header.py
 test ! -s log
 grep -q 'Producing stub' output
 build RTL8710C
-touch platforms/RTL8710C/hal_crypto_lib_soc_is.o
-build RTL8710C
+build RTL8710C -W platforms/RTL8710C/hal_crypto_lib_soc_is.o
 test "$(cat log)" = 'link build/RTL8710C/RTL8710C_stub.elf'
 build RTL8720E
 grep -q 'compile third_party/rtl_kv/kv.c' log

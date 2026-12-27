@@ -5,6 +5,7 @@
 #include <stdbool.h>
 #define PLATFORM_NO_XIP
 #define PLATFORM_SUPPORTS_OTP
+#define PLATFORM_SUPPORTS_SHA256
 
 // XR flash stubs execute from SRAM. SPI0, not FLASHC, owns CS0.
 void xr_spi_setup(void);

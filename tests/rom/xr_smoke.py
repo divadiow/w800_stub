@@ -1,8 +1,9 @@
-"""Run a built XR stub in Unicorn with scripted UART and a RAM-backed SPI model.
+"""Run a built XR stub in Unicorn with scripted UART, SPI flash and SHA-256.
 
 Use the gzip artifact made by the repository Makefile. Supply the reference
-ROM for XR806 or XR809. No ROM is required for XR872. This checks the CPU
-path and register requests only. It cannot test electrical timing or real pads.
+ROM for XR806 or XR809. No ROM is required for XR872. The CE model checks
+the padded input and supplies hashlib results through the SDK registers.
+This tests the driver and protocol, not silicon timing or real pads.
 
     python3 tests/rom/xr_smoke.py XR809 build/XR809/XR809_Stub.bin --rom XR809.bin
     python3 tests/rom/xr_smoke.py XR872 build/XR872/XR872_Stub.bin --xmodem
@@ -18,7 +19,7 @@ from pathlib import Path
 
 from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB, UC_MODE_MCLASS, UC_PROT_READ, UC_PROT_EXEC
 from unicorn import UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE
-from unicorn.arm_const import UC_ARM_REG_PC, UC_ARM_REG_SP
+from unicorn.arm_const import UC_ARM_REG_PC, UC_ARM_REG_SP, UC_ARM_REG_R0
 
 ROM_HASH = {
     'XR806': 'da4cb535c26870342d484c8ce4dd10c75f4b1635bc6dc44d2035570bd414d366',
@@ -26,6 +27,7 @@ ROM_HASH = {
 }
 SPI, UART, PACKAGE = 0x40005000, 0x40040C00, 0x40040214
 MODE, PULL, MAP = 0x40050024, 0x40050040, 0x4000A044
+CE, CCM = 0x40004000, 0x40040400
 ID = bytes.fromhex('ef4015')
 
 
@@ -46,6 +48,104 @@ def fake_flash(off, size):
     return bytes((i ^ (i >> 8) ^ (i >> 16)) & 255 for i in range(off, off + size))
 
 
+def xr809_set_pc(cpu, base, top, entry):
+    # Follow a decoded SetPC command from the captured v1 dispatcher to
+    # mov pc,r0 at 0x130. There must be no vector reads from the image.
+    command, sp = 0x70000, 0x7e000
+    cpu.mem_map(top, sp - top)
+    cpu.reg_write(UC_ARM_REG_SP, sp)
+    cpu.reg_write(UC_ARM_REG_R0, command)
+    # The receive path has already decoded the payload length to host order.
+    # SetPC's address field is still big endian on entry to the dispatcher.
+    cpu.mem_write(command, b'BROM' + bytes(4) + struct.pack('<I', 5) + b'\x13' + struct.pack('>I', entry))
+    cpu.mem_write(UART + 0x14, struct.pack('<I', 0x60))
+    output, image_reads = bytearray(), []
+
+    def transmit(m, access, addr, size, value, ctx):
+        output.append(value & 255)
+
+    def observe(m, access, addr, size, value, ctx):
+        image_reads.append(addr)
+
+    tx = cpu.hook_add(UC_HOOK_MEM_WRITE, transmit, begin=UART, end=UART)
+    reads = cpu.hook_add(UC_HOOK_MEM_READ, observe, begin=base, end=top-1)
+    try:
+        cpu.emu_start(0x2de5, entry & ~1, count=2000)
+    finally:
+        cpu.hook_del(tx)
+        cpu.hook_del(reads)
+    check(output == b'BROM\x02\x01' + bytes(6), 'SetPC acknowledgement')
+    check(not image_reads, 'ROM read data from the loaded image')
+    check(cpu.reg_read(UC_ARM_REG_SP) == sp, 'unexpected stack handoff')
+    check(cpu.reg_read(UC_ARM_REG_PC) == entry & ~1, 'wrong SetPC destination')
+
+
+class HashEngine:
+    # XR806/809/872 hal_crypto.h places MD5..7 away from MD0..4.
+    MD = (0x4C, 0x50, 0x54, 0x58, 0x5C, 0xA0, 0xA4, 0xA8)
+
+    def __init__(self):
+        self.cases = deque()
+        self.reset = self.active = self.stopping = False
+
+    def expect(self, data, fault):
+        size = len(data)
+        padded = data + b'\x80' + bytes((-size - 9) % 64) + struct.pack('>Q', size * 8)
+        digest = hashlib.sha256(data).digest()
+        self.cases.append((padded, digest, fault))
+        return b'' if fault else digest
+
+    def read(self, reg):
+        check(self.active, 'CE read outside a hash request')
+        if reg == 0x44:  # FCSR, delay ready and optionally stall after the first word
+            check(not self.finishing, 'FIFO polled after CE end')
+            self.polls += 1
+            self.ready = self.polls > 1 and not (self.fault == 'fifo' and self.pos)
+            return int(self.ready) << 30
+        if reg == 0x48:  # ICSR, signal completion only after an end request
+            check(self.finishing, 'CE completion polled before end')
+            self.polls += 1
+            self.done = self.polls > 1 and self.fault != 'end'
+            return int(self.done) << 11
+        check(self.done and reg in self.MD, f'premature or unknown CE read {reg:#x}')
+        self.reads.add(reg)
+        return struct.unpack_from('<I', self.digest, 4 * self.MD.index(reg))[0]
+
+    def write(self, reg, value, rd):
+        if reg == 0 and value == 0x61:
+            check(self.reset and not self.active and self.cases, 'unexpected CE start or missing reset')
+            check(rd(CCM + 4) & rd(CCM + 8) & 4, 'CE clock gated or in reset')
+            check(rd(CCM + 0x2C) == 0x80000000, 'CE requires undivided HFCLK')
+            self.padded, self.digest, self.fault = self.cases.popleft()
+            self.reset = False
+            self.active = True
+            self.pos = self.polls = 0
+            self.ready = self.finishing = self.done = False
+            self.reads = set()
+            return
+        check(self.active, 'CE write outside a hash request')
+        if reg == 0x200:
+            check(self.ready and not self.finishing, 'CE FIFO write while full or finished')
+            check(struct.pack('<I', value) == self.padded[self.pos:self.pos + 4],
+                  f'wrong CE input at offset {self.pos}')
+            self.pos += 4
+            self.ready = False
+        elif reg == 0 and value == 0x65:
+            check(not self.finishing and self.pos == len(self.padded), 'wrong CE message length')
+            self.finishing = True
+            self.polls = 0
+        elif reg == 0 and value == 0:
+            if self.fault:
+                check(self.polls > 2 and not self.reads and
+                      (self.finishing if self.fault == 'end' else self.pos == 4), 'CE timeout path')
+            else:
+                check(self.reads == set(self.MD), 'missing CE digest registers')
+            self.active = False
+            self.stopping = True
+        else:
+            raise AssertionError(f'unexpected CE write {reg:#x} = {value:#x}')
+
+
 def run(chip, image, rom, package, minimal, xmodem, supplement=False):
     # The second boot uses a 512 KiB synthetic NOR with no OTP descriptor.
     # It also varies one handoff assumption on each supported SOC.
@@ -57,9 +157,8 @@ def run(chip, image, rom, package, minimal, xmodem, supplement=False):
     v1 = chip == 'XR809'
     base = 0x10000 if v1 else 0x201000
     top = 0x50000 if v1 else 0x240000
-    entry = base + (0x101 if v1 else 1)
-    if v1:
-        check(struct.unpack_from('<II', image) == (top, entry), 'incorrect vector table')
+    entry = base + 1
+    check(image[:2] == b'\x72\xb6', 'expected cpsid i at the load address')
     cpu = Uc(UC_ARCH_ARM, UC_MODE_THUMB | UC_MODE_MCLASS)
     if rom:
         cpu.mem_map(0, len(rom), UC_PROT_READ | UC_PROT_EXEC)
@@ -103,7 +202,7 @@ def run(chip, image, rom, package, minimal, xmodem, supplement=False):
         expected.extend(wire(op, reply, status))
 
     request(0)
-    cmds = [0, 1, 2, 3, 4, 5, 7] + ([9] if rom else [])
+    cmds = [0, 1, 2, 3, 4, 5, 7, 9]
     cmds += [0x20, 0x21, 0x22, 0x8F, 0x90, 0x91, 0x92]
     if not minimal:
         cmds += [0x96, 0x97]
@@ -129,10 +228,24 @@ def run(chip, image, rom, package, minimal, xmodem, supplement=False):
     request(0x03, span, data[:1024])
     expected.extend(wire(0x03, data[1024:], 0))
     request(0x8F, span, struct.pack('<I', zlib.crc32(data)))
-    if v1 and supplement:
-        request(0x09, span, status=1)
-    elif chip in ROM_HASH:
-        request(0x09, span, hashlib.sha256(data).digest())
+    engine = HashEngine()
+
+    def digest(size, fault=None):
+        reply = engine.expect(fake_flash(offset, size), fault)
+        request(0x09, struct.pack('<II', offset, size), reply, status=int(fault is not None))
+
+    if supplement:
+        digest(63, 'fifo')
+        digest(64, 'end')
+        digest(65)  # recovery without rebooting
+    elif package == 0:
+        request(0x09, span[:-1], status=4)
+        request(0x09, struct.pack('<II', offset, 0), status=2)
+        request(0x09, struct.pack('<II', (1 << flash_id[2]) - 1, 2), status=2)
+        for size in (1, 55, 56, 63, 64, 65, length, 4096, 4097):
+            digest(size)
+    else:
+        digest(length)
     # A partial-sector update crossing one page boundary. Compare all
     # modified and preserved bytes, including the untouched sector suffix.
     sector = 0x4000
@@ -276,7 +389,10 @@ def run(chip, image, rom, package, minimal, xmodem, supplement=False):
         pending, complete = False, True
 
     def read(m, access, addr, size, value, ctx):
-        if addr == UART + 0x14:
+        if CE < addr < CE + 0x1000:
+            check(size == 4, 'CE read width')
+            wr(addr, engine.read(addr - CE))
+        elif addr == UART + 0x14:
             wr(addr, 0x60 | bool(inbound))
         elif addr == UART:
             wr(addr, inbound.popleft())
@@ -295,7 +411,13 @@ def run(chip, image, rom, package, minimal, xmodem, supplement=False):
 
     def write(m, access, addr, size, value, ctx):
         nonlocal pending, complete
-        if addr == SPI + 0x18 and value & 0x80008000:
+        if CE <= addr < CE + 0x1000:
+            check(size == 4, 'CE write width')
+            engine.write(addr - CE, value, rd)
+        elif addr == CCM + 8 and not value & 4:
+            check(not engine.active, 'CE reset mid-request')
+            engine.reset = True
+        elif addr == SPI + 0x18 and value & 0x80008000:
             check(not pending and not spi_tx and not spi_rx, 'premature FIFO reset')
             complete = False
         elif addr == SPI + 0x200:
@@ -310,15 +432,23 @@ def run(chip, image, rom, package, minimal, xmodem, supplement=False):
         elif addr in (UART, UART + 4) and rd(UART + 0x0C) & 0x80:
             divisor.append(value)
         elif addr == UART:
+            if engine.stopping:
+                check(not rd(CCM + 0x2C) and not rd(CCM + 4) & 4, 'CE clocks left on')
+                engine.stopping = False
             pos = len(outbound)
             if compressed_at is None or not compressed_at <= pos < compressed_at + 1029:
                 check(value == expected[pos], f'UART byte {pos} expected {expected[pos]:02x}, got {value:02x}')
             outbound.append(value)
 
+    if v1 and not supplement:
+        xr809_set_pc(cpu, base, top, entry)
     cpu.hook_add(UC_HOOK_MEM_READ, read, begin=0x40000000, end=0x40050FFF)
     cpu.hook_add(UC_HOOK_MEM_WRITE, write, begin=0x40000000, end=0x40050FFF)
     cpu.emu_start(entry, stop, count=100_000_000)
     check(cpu.reg_read(UC_ARM_REG_PC) == stop, 'missing jump to sentinel')
+    check(not (engine.active or engine.cases or engine.stopping), 'incomplete CE requests')
+    if v1:
+        check(not rd(0xe000ed08), 'unexpected VTOR relocation')
     if compressed_at is not None:
         packet = outbound[compressed_at:compressed_at + 1029]
         check(packet[:3] == bytes([2, 1, 254]), 'compressed upload frame')
@@ -339,7 +469,10 @@ def run(chip, image, rom, package, minimal, xmodem, supplement=False):
     if supplement:
         wanted[:] = bytes([255]) * len(wanted)
     check(flash == wanted and not (wel or busy or pending), 'sector suffix or flash state')
-    check(divisor == b'\x01\x00' and rd(UART + 0x0C) == 3 and not rd(UART + 0xA4),
+    divisors = bytes([13, 0, 1, 0]) if chip == 'XR806' else bytes([1, 0])
+    if chip == 'XR806':
+        check(rd(CCM + 0x5C) == 1 << 24, 'expected undivided DEVCLK')
+    check(divisor == divisors and rd(UART + 0x0C) == 3 and not rd(UART + 0xA4),
           f'bad UART divisor or latch state {divisor.hex()}')
     check(rd(MODE) & 255 == 0x22, 'UART pins disturbed')
     if package & 2:

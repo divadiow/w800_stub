@@ -5,7 +5,6 @@
 #include <stdbool.h>
 
 #include "../xr_spi.h"
-#define PLATFORM_SUPPORTS_SHA256
 #define __I        volatile const
 #define __O        volatile
 #define __IO       volatile
@@ -62,18 +61,5 @@ typedef struct
 #define XR_APBS_SRC_DEVCLK     (1 << 24)
 
 #define XR_EFUSE_BASE        0x40043C00
-
-#define SHA256_BLOCK_SIZE 64
-
-struct sha256_state
-{
-	uint64_t length;
-	uint32_t state[8], curlen;
-	uint8_t buf[SHA256_BLOCK_SIZE];
-};
-
-void sha256_init(struct sha256_state* md);
-int sha256_process(struct sha256_state* md, const unsigned char* in, unsigned long inlen);
-int sha256_done(struct sha256_state* md, unsigned char* out);
 
 #endif

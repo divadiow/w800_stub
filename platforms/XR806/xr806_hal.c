@@ -1,6 +1,5 @@
 #include "../hal_generic.h"
 
-
 int8_t uart_getc_timeout(uint8_t* out, uint32_t loops)
 {
 	while(loops--)
@@ -21,9 +20,6 @@ void uart_putc(uint8_t c)
 	UART0->RBR_THR_DLL.TX_HOLD = c;
 }
 
-// Keep the host's handoff baud until BAUD_CHANGE. APBS changes only on request.
-void uart_init(void) {}
-
 static uint32_t baud_divisor(uint32_t hz, uint32_t baud)
 {
 	if(!baud || baud > hz / 16U) return 0;
@@ -36,29 +32,27 @@ static uint32_t baud_divisor(uint32_t hz, uint32_t baud)
 
 int uart_try_set_baud(uint32_t baud)
 {
-	// BROM 0x3316 computes APBS from the current source and both dividers.
-	uint32_t dev = READ_REG32(XR_PRCM_DEV_CLK_CTRL);
-	uint32_t m = ((dev >> 8) & 7U) + 4U;
-	uint32_t n = (dev & 15U) + 1U;
-	uint32_t devclk = (READ_REG32(XR_PRCM_SYS_PLL_CTRL) & (1U << 31)) ?
-		XR_SYS_PLL_CLOCK / (m * n) : 0;
-	uint32_t old = READ_REG32(XR_CCM_APBS_CLKCFG), clock = old;
-	uint32_t source = (old >> 24) & 3U;
-	uint32_t hz = source == 1 ? devclk : 0;
-	if(!source)
+	// Prefer undivided DEVCLK at startup and on every baud change. The
+	// v3 ROM at 0x3384 decodes the two PLL factors as M + 4 and N + 1.
+	uint32_t old = READ_REG32(XR_CCM_APBS_CLKCFG);
+	uint32_t clock = old & ~0x0303000fU;
+	uint32_t div = 0;
+	if(READ_REG32(XR_PRCM_SYS_PLL_CTRL) & (1U << 31))
 	{
-		// Oscillator measurement saved by the BROM above this image's stack.
-		hz = READ_REG32(0x252008U);
-		if(hz != 24000000U && hz != 26000000U && hz != 40000000U && hz != 52000000U)
-			hz = 0;
+		uint32_t dev = READ_REG32(XR_PRCM_DEV_CLK_CTRL);
+		uint32_t m = ((dev >> 8) & 7U) + 4U;
+		uint32_t n = (dev & 15U) + 1U;
+		div = baud_divisor(XR_SYS_PLL_CLOCK / (m * n), baud);
 	}
-	hz >>= (old >> 16) & 3U;
-	uint32_t div = baud_divisor(hz / ((old & 15U) + 1U), baud);
-	if(!div)
+	if(div)
+		clock |= XR_APBS_SRC_DEVCLK;
+	else
 	{
-		div = baud_divisor(devclk, baud);
+		// With the PLL off or unsuitable, use the undivided v3 oscillator.
+		// BROM 0x3658 writes the matched crystal index to SYS_HOSC_CTRL.
+		static const uint32_t hosc[] = {26000000U, 40000000U, 24000000U, 32000000U};
+		div = baud_divisor(hosc[READ_REG32(XR_PRCM_SYS_HOSC_CTRL) & 3U], baud);
 		if(!div) return 0;
-		clock = (old & ~0x0303000fU) | XR_APBS_SRC_DEVCLK;
 	}
 	for(uint32_t polls = 1000000; !(UART0->LINE_STATUS & BIT(6)); )
 		if(!--polls) return 0;
@@ -67,10 +61,13 @@ int uart_try_set_baud(uint32_t baud)
 	if(clock != old)
 	{
 		WRITE_REG32(XR_CCM_APBS_CLKCFG, clock);
-		if(READ_REG32(XR_CCM_APBS_CLKCFG) != clock)
+		for(uint32_t polls = 1000000; READ_REG32(XR_CCM_APBS_CLKCFG) != clock; )
 		{
-			WRITE_REG32(XR_CCM_APBS_CLKCFG, old);
-			return 0;
+			if(!--polls)
+			{
+				WRITE_REG32(XR_CCM_APBS_CLKCFG, old);
+				return 0;
+			}
 		}
 	}
 	UART0->HALT = halt | XR_UART_HALT_TX_EN | XR_UART_CHANGE_BUSY;

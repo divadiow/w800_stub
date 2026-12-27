@@ -24,7 +24,7 @@ A single build produces `build/XR872/XR872_Stub.bin` in this example. The matrix
 | XR809 | [XR809](platforms/XR809) | `XR809_Stub.bin` | `minimal/XR809_Stub.bin` |
 | XR872 | [XR872](platforms/XR872) | `XR872_Stub.bin` | `minimal/XR872_Stub.bin` |
 
-These are paths inside the [workflow artifact](https://github.com/divadiow/w800_stub/actions/workflows/workflow.yaml). To build XR809 by itself, run `make PLATFORM=XR809 all`. The XR809 V1 image has a different vector table, load address and entry point from the other two. See [XR handoff and capabilities](tests/XR.md).
+These are paths inside the [workflow artifact](https://github.com/divadiow/w800_stub/actions/workflows/workflow.yaml). To build XR809 by itself, run `make PLATFORM=XR809 all`. All three start at their first Thumb instruction and support hardware SHA-256 via command `0x09`. XR809 loads at `0x10000` and uses SetPC `0x10001`. XR806 starts at 115200 baud. See [XR handoff and capabilities](tests/XR.md).
 
 ## Flash operations
 

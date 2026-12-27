@@ -215,23 +215,6 @@ int stub_flash_read(void* dest, uint32_t off, size_t len)
 	return len <= XR_ADDR_LIMIT && valid(off, len) && prepare() && read_data(0x0B, off, dest, len);
 }
 
-#ifdef PLATFORM_SUPPORTS_SHA256
-int sha256_memory_hardware(uint32_t off, uint32_t len)
-{
-	struct sha256_state state = { 0 };
-	if(!valid(off, len)) return -1;
-	sha256_init(&state);
-	while(len)
-	{
-		uint32_t size = MIN(len, sizeof(cmd_buf));
-		if(!stub_flash_read(cmd_buf, off, size) || sha256_process(&state, cmd_buf, size)) return -1;
-		off += size;
-		len -= size;
-	}
-	return sha256_done(&state, cmd_buf) ? -1 : 1;
-}
-#endif
-
 bool xr_mode_complete(void)
 {
 	return !fault && !in_special_mode;

@@ -104,7 +104,7 @@ if variant:
     assert cmds == commands(chip, variant == "minimal"), (chip, variant, cmds)
 else:
     assert (0x99 in cmds) == (chip == 'XR806')
-    assert (0x09 in cmds) == (chip != 'XR872')
+    assert 0x09 in cmds
 assert (0x96 in cmds) == ('r' in features)
 assert (0x97 in cmds) == ('w' in features)
 for off, length in [(0, 1), (0, size), (3, 65537), (size - 33, 33)]:

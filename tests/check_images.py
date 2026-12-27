@@ -6,7 +6,7 @@ import gzip
 
 ROOT = Path(__file__).resolve().parents[1]
 SHA256 = {"ECR6600", "GD32VW553", "MT7697", "OPL1000A2",
-          "RTL8710B", "RTL8710C", "RTL8720E", "RTL8721DA", "XR806", "XR809"}
+          "RTL8710B", "RTL8710C", "RTL8720E", "RTL8721DA", "XR806", "XR809", "XR872"}
 
 
 def commands(target, minimal):
@@ -53,10 +53,7 @@ def check_image(path, target, minimal):
         assert image[128:130] == b"\x72\xb6", path
     if target == "RDA5981":
         assert image[:2] == b"\x72\xb6", path
-    if target == "XR809":
-        assert unpack_from("<II", image) == (0x50000, 0x10101), path
-        assert image[0x100:0x102] == b"\x72\xb6", path  # cpsid i
-    if target in {"XR806", "XR872"}:
+    if target in {"XR806", "XR809", "XR872"}:
         assert image[:2] == b"\x72\xb6", path
     if target == "W800":
         magic, _, base, size, header, _, crc = unpack_from("<7I", image)

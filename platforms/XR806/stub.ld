@@ -54,7 +54,4 @@ SECTIONS
 {
 	memcpy = 0x21759;
 	memset = 0x217a7;
-	sha256_done = 0x1b7db;
-	sha256_init = 0x1b6ed;
-	sha256_process = 0x1b745;
 }

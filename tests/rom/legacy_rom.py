@@ -98,26 +98,20 @@ def libc_checks(cpu, copy, fill):
     print(f'  memcpy/memset passed {len(SIZES) * 2} cases each')
 
 
-def digest_checks(cpu, sym, tinycrypt):
+def digest_checks(cpu, sym):
     m = cpu.m
     messages = [b'', b'abc'] + [PATTERN[:n] for n in (55, 56, 63, 64, 65, 4099, 32769)]
     for message in messages:
         for step in (37, 32768):
             m.mem_write(CTX - 8, GUARD + bytes(112) + GUARD)
             m.mem_write(OUT - 8, GUARD + bytes(32) + GUARD)
-            if tinycrypt:
-                check(cpu.call(sym['tc_sha256_init'], CTX) == 1, 'TinyCrypt init')
-            else:
-                cpu.call(sym['sha256_init'], CTX)
+            check(cpu.call(sym['tc_sha256_init'], CTX) == 1, 'TinyCrypt init')
             for pos in range(0, len(message), step):
                 block = message[pos:pos + step]
                 m.mem_write(DATA, block)
-                update = sym['tc_sha256_update' if tinycrypt else 'sha256_process']
-                check(cpu.call(update, CTX, DATA, len(block)) == int(tinycrypt), 'SHA256 update')
-            if tinycrypt:
-                check(cpu.call(sym['tc_sha256_final'], OUT, CTX) == 1, 'TinyCrypt final')
-            else:
-                check(cpu.call(sym['sha256_done'], CTX, OUT) == 0, 'SHA256 final')
+                update = sym['tc_sha256_update']
+                check(cpu.call(update, CTX, DATA, len(block)) == 1, 'SHA256 update')
+            check(cpu.call(sym['tc_sha256_final'], OUT, CTX) == 1, 'TinyCrypt final')
             check(m.mem_read(OUT - 8, 48) == GUARD + hashlib.sha256(message).digest() + GUARD,
                   f'digest/guards, length={len(message)}, step={step}')
             check(m.mem_read(CTX - 8, 8) == GUARD and m.mem_read(CTX + 112, 8) == GUARD,
@@ -269,8 +263,8 @@ def run(path, root):
         print('  Six RTL8710C flash table slots matched statically. No flash or chip compatibility claim.')
     elif chip in ('OPL1000', 'XR806'):
         libc_checks(cpu, sym['memcpy'], sym['memset'])
-        digest_checks(cpu, sym, chip == 'OPL1000')
         if chip == 'OPL1000':
+            digest_checks(cpu, sym)
             addr = sym['Crc32Table']
             check(rom[addr:addr + len(CRC_TABLE)] == CRC_TABLE, 'OPL1000 CRC32 table')
             print('  All 256 linked CRC32 table entries matched')

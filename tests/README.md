@@ -51,7 +51,7 @@ python3 tests/rom/startup.py build/all
 python3 tests/rom/gd_smoke.py build/all/GD32VW553_Stub.bin
 ```
 
-For XR809, use the following commands for the full build. Repeat with `build/all/minimal/XR809_Stub.bin` for minimal. The first run checks package settings 0, 2 and 6. The second boot checks the reaction to an unknown ROM and the entire simulated array after chip erase.
+For XR809, use the following commands for the full build. Repeat with `build/all/minimal/XR809_Stub.bin` for minimal. The first run follows the captured SetPC dispatcher for package settings 0, 2 and 6. The supplemental boot starts directly with blank ROM, forces two CE timeouts, verifies recovery and checks the entire simulated array after chip erase.
 
 ```sh
 python3 tests/rom/xr_smoke.py XR809 build/all/XR809_Stub.bin --rom /path/to/XR809.bin --xmodem

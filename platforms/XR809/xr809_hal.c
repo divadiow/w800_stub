@@ -166,39 +166,3 @@ uint8_t get_chip_data(void)
 	memcpy(cmd_buf, product, sizeof(product));
 	return sizeof(product);
 }
-
-#ifdef PLATFORM_SUPPORTS_SHA256
-/* Restrict the inferred ABI to the captured v1 code and constants.
- * UART and flash operations remain available on an unknown revision. */
-static bool verified_rom;
-
-void sha256_init(struct sha256_state* state)
-{
-	if(!verified_rom)
-	{
-		uint32_t crc = UINT32_MAX;
-		for(uint32_t a = 0x100U; a < 0x4000U; ++a)
-			crc = crc32_update_wire(crc, REG8(a));
-		if((~crc) != 0x457EA349U) return;
-		verified_rom = true;
-	}
-	typedef void (*init_t)(struct sha256_state*, const uint32_t*);
-	((init_t)0x0897U)(state, NULL);
-}
-
-int sha256_process(struct sha256_state* state, const uint8_t* data, uint32_t len)
-{
-	if(!verified_rom) return -1;
-	typedef void (*update_t)(struct sha256_state*, const uint8_t*, uint32_t);
-	((update_t)0x08D1U)(state, data, len);
-	return 0;
-}
-
-int sha256_done(struct sha256_state* state, uint8_t* out)
-{
-	if(!verified_rom) return -1;
-	typedef void (*finish_t)(struct sha256_state*, uint8_t*);
-	((finish_t)0x093DU)(state, out);
-	return 0;
-}
-#endif

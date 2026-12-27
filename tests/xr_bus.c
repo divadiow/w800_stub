@@ -164,23 +164,20 @@ static uint8_t output[262144];
 static unsigned tx;
 void uart_putc(uint8_t c) { assert(tx < sizeof(output)); output[tx++] = c; }
 uint8_t get_chip_data(void) { return 0; }
-#ifdef PLATFORM_SUPPORTS_SHA256
-// ROM code is tested separately in Unicorn. This tests SPI streaming and status.
-void sha256_init(struct sha256_state* s) { (void)s; }
-int sha256_process(struct sha256_state* s, const unsigned char* p,
-#if PLATFORM_XR806
-                   unsigned long n)
-#else
-                   uint32_t n)
-#endif
-{ (void)s; (void)p; (void)n; return 0; }
-int sha256_done(struct sha256_state* s, uint8_t* out)
-{ (void)s; memset(out, 0x55, 32); return 0; }
-#endif
+// Run the actual CE driver for the wire tests, with synthetic status and
+// digest words. The packaged CPU tests also inspect every FIFO word.
+static volatile uint32_t ce[0x204/4], ccm[0x30/4];
+#undef REG32
+#define REG32(a) ((a) >= 0x40040400U ? ccm : ce)[((a) & 0x3ffU)/4]
+#include "../platforms/xr_sha.c"
 
 static void boot(void)
 {
 	injected = wel = busy = 0;
+	CE_FCSR = CE_RX_READY;
+	CE_ICSR = CE_HASH_DONE;
+	for(unsigned i = 0; i < 8; ++i)
+		ce[(i < 5 ? 0x4c : 0xa0 - 20)/4 + i] = 0x55555555U;
 	id = 0x1340ef;
 	flash_init();
 	assert(flash_id == id);
@@ -221,6 +218,18 @@ int main(int argc, char** argv)
 #else
 	assert(setups == 1);
 #endif
+	CE_GATE = 0x100;
+	CE_FCSR = 0;
+	assert(sha256_memory_hardware(1, 55) < 0);
+	assert(!CE_CTL && !CE_MCLK && CE_GATE == 0x100);
+	CE_FCSR = CE_RX_READY;
+	CE_ICSR = 0;
+	assert(sha256_memory_hardware(1, 56) < 0);
+	assert(!CE_CTL && !CE_MCLK && CE_GATE == 0x100);
+	CE_ICSR = CE_HASH_DONE;
+	assert(sha256_memory_hardware(1, 4097) == 1);
+	assert(!CE_CTL && !CE_MCLK && CE_GATE == 0x100);
+
 	for(unsigned i = 0; i < 4; ++i)
 	{
 		id = (uint32_t[]){0x1940ef, 0x1240ef, 0x1340ff, 0x134000}[i];

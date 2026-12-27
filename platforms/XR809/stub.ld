@@ -8,8 +8,8 @@ MEMORY
 ENTRY(Reset_Handler)
 SECTIONS
 {
-	.vectors ORIGIN(RAM) : { KEEP(*(.vectors)) } > RAM
-	.text : ALIGN(4)
+	/* V1 SetPC branches directly to the supplied Thumb entry. */
+	.text ORIGIN(RAM) : ALIGN(4)
 	{
 		KEEP(*(.Reset_Handler))
 		*(.text*)
@@ -29,8 +29,7 @@ SECTIONS
 	} > RAM
 
 	__StackTop = ORIGIN(RAM) + LENGTH(RAM);
-	ASSERT(SIZEOF(.vectors) == 0x100, "XR809 vector table must be 256 bytes")
-	ASSERT((Reset_Handler & ~1) == 0x10100, "XR809 BROM SetPC is 0x10101")
+	ASSERT((Reset_Handler & ~1) == ORIGIN(RAM), "XR809 stub must start at 0x10000")
 	ASSERT(__bss_end__ + 0x4000 <= __StackTop, "XR809 requires 16 KiB of stack headroom")
 
 	/DISCARD/ : { *(.ARM.exidx*) *(.ARM.extab*) *(.comment*) *(.note*) }

@@ -1,5 +1,4 @@
-// Synthetic register model for the three real XR chip HALs. The CPU tests
-// separately cover the matched XR809 ROM. This suite covers unknown ROMs.
+// Synthetic register model for the three real XR chip HALs.
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -62,16 +61,6 @@ static volatile UART_T* mock_uart(void)
 #include "../platforms/XR806/xr806_hal.c"
 #define PRODUCT 0x95c1a37cU
 #elif PLATFORM_XR809
-#undef REG8
-static unsigned rom_reads;
-static uint8_t rom_window(unsigned addr)
-{
-	assert(addr >= 0x100U && addr < 0x4000U);
-	++rom_reads;
-	return 0;
-}
-#define REG8(a) rom_window(a)
-#include "xr_crc.inc"
 #include "../platforms/XR809/xr809_hal.c"
 #define PRODUCT 0x057ebeedU
 #else
@@ -122,6 +111,61 @@ static void route(uint32_t package)
 		assert(load_le32(cmd_buf + 4) == package);
 	}
 }
+
+#if PLATFORM_XR806
+static void xr806_rates(void)
+{
+	static const uint32_t xtal[] = {26000000, 40000000, 24000000, 32000000};
+	static const unsigned initial[] = {14, 22, 13, 17};
+	static const unsigned rate[] = {115200, 230400, 460800, 576000, 921600,
+		1000000, 1200000, 1500000, 2000000, 2500000, 3000000};
+	// V3 SDK presets plus the encoded M=4 case, which the ROM treats as /8.
+	static const struct { uint32_t reg, hz; } dev[] = {
+		{0, 240000000}, {0x100, 192000000}, {0x200, 160000000},
+		{1, 120000000}, {0x101, 96000000}, {0x201, 80000000},
+		{0x102, 64000000}, {3, 60000000}, {4, 48000000}, {9, 24000000},
+		{0x400, 120000000}
+	};
+	for(unsigned i = 0; i < 4; ++i)
+	{
+		RAW(0x4004000cU) = i;
+		RAW(0x40040020U) = 0;
+		APBS = 0x4103000fU;
+		uart_init();
+		assert(APBS == 0x40000000U && DATA == initial[i] && DLH == 0);
+		RAW(0x40040020U) = 1U << 31;
+		for(unsigned j = 0; j < sizeof(dev)/sizeof(dev[0]); ++j)
+		{
+			RAW(0x40040034U) = dev[j].reg;
+			APBS = 0x4003000fU;
+			uart_init();
+			assert(APBS == 0x41000000U && DATA == (dev[j].hz + 921600)/1843200 && DLH == 0);
+			for(unsigned k = 0; k < sizeof(rate)/sizeof(rate[0]); ++k)
+			{
+				unsigned prev = APBS, last = DATA;
+				int ok = uart_try_set_baud(rate[k]);
+				// Prefer the undivided device clock whenever it meets the
+				// tolerance. Check the resulting rate by cross-multiplication.
+				unsigned hz = dev[j].hz;
+				for(unsigned src = 0; src < 2; ++src, hz = xtal[i])
+				{
+					unsigned scale = 16 * rate[k];
+					unsigned div = (hz + scale / 2) / scale;
+					unsigned expected = scale * div;
+					unsigned delta = expected > hz ? expected - hz : hz - expected;
+					if(hz >= scale && delta * 33ULL <= expected)
+					{
+						assert(ok && DATA == div && !DLH);
+						assert(APBS == (src ? 0x40000000U : 0x41000000U));
+						break;
+					}
+					if(src) assert(!ok && APBS == prev && DATA == last && !DLH);
+				}
+			}
+		}
+	}
+}
+#endif
 
 static void serial(void)
 {
@@ -208,6 +252,9 @@ static void serial(void)
 	no_update = 0;
 	assert(uart_try_set_baud(rate) && (APBS & 0x41000000U) == 0x41000000U);
 	assert(DATA == 1 && !DLH && HALT_REG == 0x10 && LCR == 3);
+#if PLATFORM_XR806
+	xr806_rates();
+#endif
 #endif
 }
 
@@ -223,12 +270,5 @@ int main(void)
 	cmd_buf[128] = 0xfe;
 	assert(read_efuse() == 128 && cmd_buf[128] == 0xfe);
 	for(unsigned i = 0; i < 32; ++i) assert(load_le32(cmd_buf + i*4) == 0xa55a5500U + i);
-#elif PLATFORM_XR809
-	struct sha256_state state = {0};
-	memset(cmd_buf, 0xab, 32);
-	sha256_init(&state);
-	assert(!verified_rom && rom_reads == 0x3f00);
-	assert(sha256_process(&state, cmd_buf, 1) < 0 && sha256_done(&state, cmd_buf) < 0);
-	for(unsigned i = 0; i < 32; ++i) assert(cmd_buf[i] == 0xab);
 #endif
 }

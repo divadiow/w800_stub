@@ -4,19 +4,33 @@
 
 | Target | Load decompressed bytes at | Thumb entry | SHA-256 | Silicon eFuse |
 |---|---|---|---|---|
-| XR806 v3 | `0x00201000` | `0x00201001` | V3 ROM | 128-byte register mirror |
-| XR809 v1 | `0x00010000` | `0x00010101` | Guarded V1 ROM | Unadvertised |
-| XR872 v2 | `0x00201000` | `0x00201001` | Unadvertised | Unadvertised |
+| XR806 v3 | `0x00201000` | `0x00201001` | CE | 128-byte register mirror |
+| XR809 v1 | `0x00010000` | `0x00010001` | CE | Unadvertised |
+| XR872 v2 | `0x00201000` | `0x00201001` | CE | Unadvertised |
 
-XR809 starts with a 256-byte vector table. Its first two words are `0x50000` and `0x10101`. On XR872 keep the upload clear of the ROM staging buffer at `0x00200000` and use 1024-byte chunks. Retain the UART speed negotiated with the ROM and switch to the custom A5/5A protocol after the jump. An XR809 host expecting the stock loader's 55/OK exchange needs a separate custom-stub path. This repository does not change the host flasher.
+The ROM jumps to the first instruction. XR809 has no 256-byte vector prefix. Its [SetPC regression](rom/xr_smoke.py) starts inside the captured v1 dispatcher and checks the acknowledgement and destination before running the stub. [Shared startup](../platforms/xr_start.c) masks interrupts and installs the stack before entering compiled C. On XR809 it also selects the main stack. C clears BSS and calls main.
 
-All three use SPI0 in SRAM with no XIP. They support product ID, JEDEC ID, CRC32, legacy and raw XMODEM transfers, sector and chip erase, baud changes, and the common memory and capability commands. Full builds also support compressed reads and writes. Flash OTP support depends on the JEDEC table. RUN is unadvertised. No verified XR872 ROM digest contract or portable XR809/XR872 silicon eFuse reader was established here. XR809 checks the captured ROM code range before using its digest ABI. An unknown revision fails that command.
+XR806 starts at **115200**, preferring undivided DEVCLK as in the original stub. The v3 [ROM divider test](rom/xr_pins.py) checks all 128 M/N combinations. Encoded M=4 means divide by 8. If DEVCLK is unavailable or misses the requested baud, the stub tries the 24, 26, 32 or 40 MHz oscillator selected in SYS_HOSC_CTRL. The [UART tests](xr_extra.c) cover all four settings, a disabled PLL, divider limits and refused latch changes. XR809 and XR872 retain the live UART speed. On XR872 keep the upload clear of the ROM staging buffer at `0x00200000` and use 1024-byte chunks.
+
+After the jump use the custom A5/5A protocol. A host expecting the XR809 stock loader's 55/OK exchange needs a separate path. This repository covers only the stubs.
+
+All three run from SRAM and use SPI0. They support product and JEDEC IDs, CRC32, legacy and raw XMODEM transfers, sector and chip erase, baud changes, and the common memory and capability commands. Full builds also support compressed reads and writes. Flash OTP depends on the JEDEC table. RUN is unadvertised.
+
+## SHA-256 via the crypto engine
+
+Command `0x09` uses [one driver](../platforms/xr_sha.c) in all six builds. The CPU streams SPI data to the CE FIFO in 32-bit words and supplies the final SHA padding. The engine performs the hash. The SDKs agree on the ready flag, completion flag and two digest banks. MD0–4 start at offset `0x4c`, MD5–7 at `0xa0`. Copy the words in native byte order, as in the vendor mbedTLS wrappers.
+
+| Target | SDK implementation | Digest consumer |
+|---|---|---|
+| XR806 | [hal_crypto.c](https://github.com/openshwprojects/OpenXR806/blob/3113bbb32f8378206f52d72406aa123a1368bfec/src/driver/chip/hal_crypto.c#L1553) | [sha256_alt.c](https://github.com/openshwprojects/OpenXR806/blob/3113bbb32f8378206f52d72406aa123a1368bfec/src/net/mbedtls-2.2.0/library/sha256_alt.c#L124) |
+| XR809 | [hal_crypto.c](https://github.com/XradioTech/XR809SDK/blob/a3ec55fffe1678b9433be96b1f82fd82872cdc85/src/driver/chip/hal_crypto.c#L1823) | [sha256_alt.c](https://github.com/XradioTech/XR809SDK/blob/a3ec55fffe1678b9433be96b1f82fd82872cdc85/src/net/mbedtls-2.2.0/library/sha256_alt.c#L124) |
+| XR872 | [hal_crypto.c](https://github.com/XradioTech/xradio-skylark-sdk/blob/16624d54180928ce0cad083345273caee232ece3/src/driver/chip/hal_crypto.c#L1712) | [sha256_alt.c](https://github.com/XradioTech/xradio-skylark-sdk/blob/16624d54180928ce0cad083345273caee232ece3/src/net/mbedtls-2.2.0/library/sha256_alt.c#L124) |
+
+The stub uses undivided HFCLK to avoid depending on a particular PLL configuration. The SDK normally divides DEVCLK toward 80 MHz. A stalled FIFO, failed SPI read or missing completion returns an error. The next request resets the CE. There is no software fallback.
 
 ## Offline regression cases
 
-The [native UART and GPIO tests](xr_extra.c) run all 36 chip-specific C definitions. A failed attempt to select the XR809 UART divisor latch used to write to the transmit and interrupt registers and report success. The v1 code now rejects an occupied UART or a failed latch before writing the divisor. The tests check the old line and halt registers, queued data and interrupt state.
-
-The [CPU tests](rom/xr_smoke.py) start both compiled variants on each supported pad configuration. The first run uses a simulated 2 MiB flash with a known OTP layout. A supplemental run uses a 512 KiB array, rejects unsupported OTP, compares all bytes before erasure and verifies a complete chip erase. The supplemental runs also check an unknown XR809 ROM, XR806 PSRAM routing and the XR872 921600 baud plan. Together the runs issue each advertised command, including the jump to a simulator stop address. No downloaded payload is executed.
+The [CPU tests](rom/xr_smoke.py) boot the six images on the supported pad configurations and exercise every advertised command across normal and supplemental runs. The CE model checks the exact padded input, including 55/56, 63/64/65 and 4096/4097-byte boundaries, and supplies reference digest words from Python hashlib. It also checks timeouts and recovery within the same boot. It cannot establish physical CE timing or throughput.
 
 ## What the ROM actually does
 
@@ -53,7 +67,7 @@ make PLATFORM=XR806 BUILD_DIR=build/keep-open/XR806 CLIFLAGS=-DXR_SPI_KEEP_OPEN 
 ```
 
 1. After a cold ROM handoff, record package bits, test map, PB modes and SPI status before and after repeated JEDEC and CRC reads. Compare with an independent backup. Check CS0, clock and the first failing transfer on a logic analyser.
-2. Repeat at the negotiated speed and after a baud change. Check ACK latency, especially during a sector rewrite. Compare the two XR806 builds without changing the flash contents.
+2. Compare the 32-byte result of command `0x09` with a host SHA-256 of the same known flash range. Include 55, 56, 64 and 4097 bytes and a full-image read. Repeat after a baud change. Check ACK latency, especially during a sector rewrite. Compare the two XR806 builds without changing the flash contents.
 3. Only on backed-up scratch space, compare 257-byte and 32769-byte writes through legacy, raw and compressed paths. Power cycle before independent readback and compare the entire surrounding sectors. Stop if the ID or capacity is inconsistent.
 
 The exact 32 KiB DEFLATE boundary regression is reproduced in [common_stream.py](common_stream.py). Its correction removes a software failure. The cause of the originally reported physical corruption remains open.
