@@ -16,3 +16,12 @@ for target in ECR6600 TR6260; do
     "$tmp/test"
     echo "$target UART, CRC forwarding, identity and flash startup passed"
 done
+for target in ECR6600 TR6260; do
+    sed -n '/^void nds32_dcache_invalidate(/,/^}/p; /^int read_efuse(/,/^}/p;
+        /^int sha256_memory_hardware(/,/^}/p; /^void boot_soc_update_cpu_clk(/,/^}/p;
+        /^void boot_from_flash(/,/^}/p; /^int boot_main(/,/^}/p' "platforms/$target/${target,,}_hal.c" |
+        sed '/extern uint8_t __bss_/d; s/__bss_start__/bss/g; s/__bss_end__/(bss + sizeof bss)/g; s/main();/enter_main();/' > "$tmp/nds_boot.inc"
+    "${cc[@]}" -DPLATFORM_"$target"=1 tests/nds_boot.c -o "$tmp/boot"
+    "$tmp/boot"
+    echo "$target early clock, BSS, cache ordering and synthetic data paths passed"
+done

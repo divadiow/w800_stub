@@ -387,7 +387,7 @@ static inline uint32_t rtl_pll_fraction(uint32_t remainder, uint32_t divisor)
 _LONG_CALL_ uint32_t PLL_ClkGet(void);
 _LONG_CALL_ void DelayUs(uint32_t us);
 _LONG_CALL_ void DelayClkUpdate(uint32_t CpuClk);
-_LONG_CALL_ int OTP_LogicalMap_Read(uint8_t* pbuf, uint32_t addr, uint32_t len);
+_LONG_CALL_ uint32_t OTP_LogicalMap_Read(uint8_t* pbuf, uint32_t addr, uint32_t len);
 _LONG_CALL_ void FLASH_Erase(uint32_t EraseType, uint32_t Address);
 _LONG_CALL_ void FLASH_TxData(uint32_t StartAddr, uint32_t DataPhaseLen, uint8_t* pData);
 _LONG_CALL_ void FLASH_TxCmd(uint8_t cmd, uint8_t DataPhaseLen, uint8_t* pData);

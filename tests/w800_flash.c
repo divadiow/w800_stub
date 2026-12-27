@@ -186,6 +186,9 @@ int main(void)
 		flash_id = unsupported[i];
 		assert(!read_otp());
 	}
+	unsigned before_cmd = accesses;
+	hal_spi_cmd(SPIFLASH_CMD_OTP_ENTRY);
+	assert(accesses == before_cmd);
 	assert(!hal_read_otp(4, 1, 0, 0, 1));
 	assert(hal_read_otp(4, 1, 0, UINT32_MAX, 0) == UINT32_MAX);
 	assert(hal_read_otp(4, 2, UINT32_MAX, 0, 0) == UINT32_MAX);

@@ -161,7 +161,7 @@ int flash_erase_chip()
 
 int read_efuse(void)
 {
-	EFUSE_LogicalMap_Read((uint8_t*)&cmd_buf);
+	if(EFUSE_LogicalMap_Read(cmd_buf) != 1U) return -1;
 	return 1024;
 }
 

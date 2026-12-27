@@ -1,6 +1,7 @@
 // Exercise the actual parser and each compiled handler with a synthetic HAL.
 // Build as non-PIE so the protocol's 32-bit addresses fit on a 64-bit host.
 #include <assert.h>
+#include <setjmp.h>
 #include <stdio.h>
 #include <stdbool.h>
 #if PLATFORM_RDA5981
@@ -34,16 +35,24 @@ static uint8_t input[SIZE*2], output[SIZE*2];
 static uint32_t received, consumed, sent, fail_read;
 static unsigned rebooted, jumped, baud_rate;
 static uint32_t word;
+static jmp_buf end_prompt;
+static int prompt;
 static void test_jump(void) { ++jumped; }
 void boot_from_flash(void) { ++rebooted; }
 void flash_init(void) {}
 void uart_set_baud(uint32_t baud) { baud_rate = baud; }
-#if PLATFORM_LN8825 || PLATFORM_LN882H || PLATFORM_MT7697 || PLATFORM_W800 || PLATFORM_XR806 || PLATFORM_XR809 || PLATFORM_XR872 || PLATFORM_ECR6600 || PLATFORM_TR6260
+#if PLATFORM_LN8825 || PLATFORM_LN882H || PLATFORM_MT7697 || PLATFORM_W800 || PLATFORM_XR806 || PLATFORM_XR809 || PLATFORM_XR872 || PLATFORM_ECR6600 || PLATFORM_TR6260 || PLATFORM_GD32VW553
 int uart_try_set_baud(uint32_t baud) { uart_set_baud(baud); return 1; }
 #endif
 void uart_putc(uint8_t c) { assert(sent < sizeof(output)); output[sent++] = c; }
 int8_t uart_getc_timeout(uint8_t* out, uint32_t loops)
 {
+	if(prompt && loops == PROMPT_IDLE_LOOPS)
+	{
+		if(prompt++ == 1) return 0; // initial idle interval
+		if(consumed == received) longjmp(end_prompt, 1);
+		assert(prompt < 10);
+	}
 	if(consumed == received) return 0;
 	*out = input[consumed++];
 	return 1;
@@ -137,6 +146,19 @@ static void dispatch(uint8_t op, const void* p, unsigned n, unsigned status, uns
 }
 static void internal(void)
 {
+	// Run the actual top-level poll loop across an idle period, a stray
+	// byte, a damaged sync frame and a subsequent successful one.
+	received=consumed=sent=0;
+	input[received++]=0x55;
+	frame(0,NULL,0);
+	input[received-1]^=1;
+	frame(0,NULL,0);
+	prompt=1;
+	if(!setjmp(end_prompt)) embedded_main();
+	prompt=0;
+	assert(sent==12 && output[4]==OBK_STATUS_CRC_ERROR && output[10]==0);
+	assert(consumed==received && flash_size==0x200000U && baud_rate==115200);
+	flash_size=SIZE;
 	uint32_t reg[]={(uint32_t)(uintptr_t)&word,0xdeadbeef}, ram[]={reg[0],4};
 	uint32_t addr[] = {8192,4}, erase[]={8192,4096}, rate=230400;
 	uint32_t callback=(uint32_t)(uintptr_t)test_jump;

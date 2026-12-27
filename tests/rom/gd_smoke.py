@@ -36,6 +36,8 @@ def run(image, port, version):
     size = {b'I': 0x200000, b'M': 0x400000}.get(version, 0)
     pid = b'GD' + version + b'xxxxx'
     cpu.mem_write(PID, pid)
+    put(RCU+0x8c, 2 << 30)  # A loader left USART0 using a 32 kHz clock.
+    cpu.mem_write(PID+0x100, bytes([5, 24, 75, 255]) + bytes(60))
     source = bytes((i*17+7) & 255 for i in range(4099))
     cpu.mem_write(FLASH+size-len(source) if size else FLASH, source)
     span = struct.pack('<II', size-len(source) if size else 0, len(source))
@@ -48,6 +50,9 @@ def run(image, port, version):
     request(0)
     request(0x20, payload=U32.pack(0xffdc26b5)+pid)
     request(0x90, status=16)
+    request(0x99, payload=bytes([24, 0, 75]) + bytes(61))
+    request(7, U32.pack(2), status=1)
+    request(7, U32.pack(0xffffffff), status=1)
     request(3, struct.pack('<II',size,1), status=2)
     if size:
         request(3, struct.pack('<II',size-5,5), source[-5:])

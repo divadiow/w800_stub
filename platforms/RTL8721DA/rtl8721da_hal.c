@@ -200,7 +200,7 @@ int sha256_memory_hardware(uint32_t addr, uint32_t len)
 
 int read_efuse(void)
 {
-	OTP_LogicalMap_Read((uint8_t*)&cmd_buf, 0, 0x400);
+	if(OTP_LogicalMap_Read(cmd_buf, 0, 0x400) != 1U) return -1;
 	return 0x400;
 }
 

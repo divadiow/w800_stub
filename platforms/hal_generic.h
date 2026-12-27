@@ -175,7 +175,7 @@ extern uint8_t cmd_buf[BUF_SIZE];
 uint32_t flash_size_from_jedec(uint32_t id);
 
 void uart_set_baud(uint32_t baud);
-#if PLATFORM_LN8825 || PLATFORM_LN882H || PLATFORM_MT7697 || PLATFORM_W800 || PLATFORM_XR806 || PLATFORM_XR809 || PLATFORM_XR872 || PLATFORM_ECR6600 || PLATFORM_TR6260
+#if PLATFORM_LN8825 || PLATFORM_LN882H || PLATFORM_MT7697 || PLATFORM_W800 || PLATFORM_XR806 || PLATFORM_XR809 || PLATFORM_XR872 || PLATFORM_ECR6600 || PLATFORM_TR6260 || PLATFORM_GD32VW553
 int uart_try_set_baud(uint32_t baud);
 #else
 static inline int uart_try_set_baud(uint32_t baud)

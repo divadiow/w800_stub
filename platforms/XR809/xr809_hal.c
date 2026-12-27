@@ -97,12 +97,19 @@ int uart_try_set_baud(uint32_t baud)
 	uint32_t error = actual > baud ? actual - baud : baud - actual;
 	if(error > baud / 33U || !uart_drained()) return 0;
 
-	uint32_t halt = UART_HALT;
+	uint32_t halt = UART_HALT, line = UART_LCR;
+	if((line & UART_DLAB) || (halt & (UART_TX_HALT | UART_CHANGE_BUSY | UART_UPDATE))) return 0;
 	UART_HALT = halt | UART_TX_HALT | UART_CHANGE_BUSY;
-	UART_LCR |= UART_DLAB;
+	UART_LCR = line | UART_DLAB;
+	// Without DLAB the divisor addresses alias transmit data and interrupt enable.
+	if(!(UART_LCR & UART_DLAB))
+	{
+		UART_HALT = halt;
+		return 0;
+	}
 	UART_DATA = div & 255U;
 	UART_DLH = div >> 8;
-	UART_LCR &= ~UART_DLAB;
+	UART_LCR = line;
 	UART_HALT |= UART_UPDATE;
 	for(uint32_t i = 0; i < UART_TIMEOUT; ++i)
 	{

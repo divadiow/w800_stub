@@ -296,7 +296,7 @@ _LONG_CALL_ uint32_t UART_Readable(UART_TypeDef* UARTx);
 _LONG_CALL_ void UART_CharPut(UART_TypeDef* UARTx, uint8_t TxData);
 _LONG_CALL_ void UART_CharGet(UART_TypeDef* UARTx, uint8_t* pRxByte);
 _LONG_CALL_ void UART_SetBaud(UART_TypeDef* UARTx, uint32_t BaudRate);
-_LONG_CALL_ extern uint8_t EFUSE_LogicalMap_Read(uint8_t* pbuf);
+_LONG_CALL_ extern uint32_t EFUSE_LogicalMap_Read(uint8_t* pbuf);
 _LONG_CALL_ uint32_t SYSCFG_GetChipInfo(void);
 _LONG_CALL_ uint32_t SYSCFG_ROMINFO_Get(void);
 _LONG_CALL_ void RCC_PeriphClockCmd(uint32_t APBPeriph, uint32_t APBPeriph_Clock, uint8_t NewState);

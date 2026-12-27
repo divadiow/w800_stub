@@ -46,20 +46,16 @@ static uint32_t uart_clock(uint32_t uart)
 	return sysclk >> (ahb_shift[(cfg >> 4) & 0xFu] + apb_shift[apb]);
 }
 
-static void usart_baudrate_set(uint32_t uart, uint32_t baud)
+static uint32_t uart_divisor(uint32_t uart, uint32_t baud)
 {
 	uint32_t clock = uart_clock(uart);
-	uint32_t div;
-
-	if(GD32_USART_CTL0(uart) & GD32_USART_CTL0_OVSMOD)
-	{
-		div = (2u * clock + baud / 2u) / baud;
-		div = (div & 0xfff0u) | ((div >> 1) & 7u);
-	}
-	else
-		div = (clock + baud / 2u) / baud;
-
-	GD32_USART_BAUD(uart) = div & GD32_USART_BAUD_MASK;
+	bool over8 = (GD32_USART_CTL0(uart) & GD32_USART_CTL0_OVSMOD) != 0;
+	if(!baud || baud > clock / (over8 ? 8U : 16U)) return 0;
+	// The low nibble holds four fractional bits, or just three at 8x.
+	// Round the effective divisor before packing it and never truncate it.
+	uint32_t div = (clock + baud / 2U) / baud;
+	if(div > (GD32_USART_BAUD_MASK >> over8)) return 0;
+	return over8 ? ((div & ~7U) << 1) | (div & 7U) : div;
 }
 
 void uart_putc(uint8_t b)
@@ -103,11 +99,19 @@ int8_t uart_getc_timeout(uint8_t* out, uint32_t loops)
 	return 0;
 }
 
+int uart_try_set_baud(uint32_t baud)
+{
+	uint32_t div = uart_divisor(stub_uart, baud);
+	if(!div) return 0;
+	GD32_USART_CTL0(stub_uart) &= ~GD32_USART_CTL0_UEN;
+	GD32_USART_BAUD(stub_uart) = div;
+	GD32_USART_CTL0(stub_uart) |= GD32_USART_CTL0_UEN;
+	return 1;
+}
+
 void uart_set_baud(uint32_t baud)
 {
-	GD32_USART_CTL0(stub_uart) &= ~GD32_USART_CTL0_UEN;
-	usart_baudrate_set(stub_uart, baud);
-	GD32_USART_CTL0(stub_uart) |= GD32_USART_CTL0_UEN;
+	(void)uart_try_set_baud(baud);
 }
 
 static void uart_init_gd(uint32_t uart)
@@ -152,7 +156,7 @@ static void uart_init_gd(uint32_t uart)
 		GD32_RCU_APB1RST |= 1u << reset_bit;
 		GD32_RCU_APB1RST &= ~(1u << reset_bit);
 	}
-	usart_baudrate_set(uart, 115200u);
+	GD32_USART_BAUD(uart) = uart_divisor(uart, 115200u);
 	GD32_USART_CTL0(uart) |= GD32_USART_CTL0_REN;
 	GD32_USART_CTL0(uart) |= GD32_USART_CTL0_TEN;
 	GD32_USART_RFCS(uart) |= GD32_USART_RFCS_RFEN;
@@ -300,7 +304,7 @@ int sha256_memory_hardware(uint32_t addr, uint32_t len)
 	return 1;
 }
 
-void rf_efuse_map_get(uint8_t map[64])
+int rf_efuse_map_get(uint8_t map[64])
 {
 	uint8_t raw[64];
 
@@ -325,8 +329,7 @@ void rf_efuse_map_get(uint8_t map[64])
 		{
 			if(bitmap & (1U << i))
 			{
-				if(pos >= 64)
-					return;
+				if(pos >= 64) return 0;
 
 				uint8_t index = block * 4 + i;
 
@@ -335,12 +338,12 @@ void rf_efuse_map_get(uint8_t map[64])
 			}
 		}
 	}
+	return 1;
 }
 
 int read_efuse(void)
 {
-	rf_efuse_map_get(cmd_buf);
-	return 64;
+	return rf_efuse_map_get(cmd_buf) ? 64 : -1;
 }
 
 uint8_t get_chip_data(void)
@@ -375,7 +378,8 @@ static void gd32_start(void)
 	GD32_RCU_CTL |= GD32_RCU_IRC16MEN;
 	GD32_RCU_CFG0 &= ~GD32_RCU_CFG0_SCS;
 	GD32_RCU_CFG0 = 0u;
-	GD32_RCU_CFG1 &= ~(GD32_RCU_RFPLLCALEN | GD32_RCU_RFPLLPU);
+	// Select the APB clock for USART0 even after a low-speed loader handoff.
+	GD32_RCU_CFG1 &= ~(GD32_RCU_RFPLLCALEN | GD32_RCU_RFPLLPU | (3U << 30));
 	GD32_RCU_CTL &= ~(GD32_RCU_PLLDIGEN | GD32_RCU_PLLDIGPU | GD32_RCU_RFCKMEN | GD32_RCU_HXTALEN);
 	GD32_RCU_PLL = 0u;
 	GD32_RCU_PLLDIGCFG0 = 0u;

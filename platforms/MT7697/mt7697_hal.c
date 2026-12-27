@@ -259,13 +259,16 @@ uint32_t hal_read_otp(uint32_t otp_block_size, uint32_t otp_block_count, uint32_
 		while(remain > 0)
 		{
 			uint32_t len = remain > 128 ? 128 : remain;
-			uint8_t cmd[4];
+			// Read Security Registers (0x48) clocks one dummy byte after
+			// the 24-bit address. A normal read (0x03) starts immediately.
+			uint8_t cmd[5];
 			if(otp_mode) cmd[0] = 0x03;
 			else cmd[0] = 0x48;
 			cmd[1] = addr >> 16;
 			cmd[2] = addr >> 8;
 			cmd[3] = addr;
-			if(!flash_size || !sfc_cmd(cmd, 4, cmd_buf + out_offset, len)) return UINT32_MAX;
+			cmd[4] = 0;
+			if(!flash_size || !sfc_cmd(cmd, otp_mode ? 4 : 5, cmd_buf + out_offset, len)) return UINT32_MAX;
 			addr += len;
 			out_offset += len;
 			remain -= len;
