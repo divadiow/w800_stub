@@ -2,6 +2,16 @@
 
 The [merge](https://github.com/divadiow/w800_stub/commit/6f1c09c10f40266ca21c8cabb5f27809e644d26d) keeps both the [49-commit review](https://github.com/divadiow/w800_stub/commit/6c900ff5dcfa05b0e2591a16c8d7cedeb7c80158) and [KS's master](https://github.com/NonPIayerCharacter/bkflasher_stub/commit/ea33857035772f0001aafbcdc2688ad0ecdde5a9) in history. The common ancestor was `ffaedf09`. The table below challenges the behaviour of the merged implementation. Each row identifies a test or inspection of the original claim. It does not imply that 49 historical images were separately built or that every line is covered.
 
+## Follow-up review
+
+The 49 rows below describe changes and regression tests. Several cover the same fault. A rejected input in a fixture demonstrates a guard. It cannot establish that a physical board failed in the field.
+
+- Removed the three XR startup files, XR809 vector prefix, software digest bindings and XR809 ROM fingerprint check. The [XR notes](XR.md) cover the common CE path and restored XR806 115200 startup. The only inline instructions at entry establish CPU state before C uses the stack.
+- Removed ten duplicate baud wrappers, the duplicate W800 OTP branch and the final partial-page flush. Full sectors end on page boundaries. The separate final-sector path preserves every remaining byte. The [transfer tests](common_stream.py) compare the surrounding array.
+- Removed the duplicate KV reopen and read after SET. The Realtek drivers already compare programmed bytes after cache invalidation, and the caller checks the LittleFS write and close results. The [Realtek tests](realtek.c) still inject dropped writes.
+- Kept readback for flash operations whose ROM calls cannot report failure. The [native tests](common.c) simulate a successful return with data left unchanged. Kept the compressed-write boundary, retry and handoff corrections with the specific evidence below.
+- Added a [preflight test](profiles.c) for OPL1000A2 and RDA5981. With a 32 MiB JEDEC density, a download starting at `0xfff000` for 8192 bytes used to pass the common check. A RAM-backed OPL test observed one erase and 16 programmed pages before the next address failed. The existing three-byte HAL limit now applies to the whole request before acceptance or mutation.
+
 ## Findings that changed the code
 
 - **Compressed writes.** An independently decoded 32768-byte raw DEFLATE stream expands to 32769 bytes. When the dictionary filled, the old code could leave the final byte pending without more input. Both prior lines of development exhibited this. The decoder now drains pending output and checks the final length. The regression also covers 4095 and 4097 bytes declared as 4096. This is a reproducible software defect. It does not identify the cause of KS's board failure.
@@ -19,7 +29,7 @@ The [merge](https://github.com/divadiow/w800_stub/commit/6f1c09c10f40266ca21c8ca
 
 | Targets | What ran in addition to the shared command matrix |
 |---|---|
-| XR806, XR809, XR872 | All six images across 14 package and variant combinations and six supplemental boots. UART handoff, capabilities, product, JEDEC, synthetic OTP and eFuse responses, CRC, ROM SHA where supported, baud rejection and acceptance, 257-byte partial update, raw XMODEM with NAK, full compressed 32769-byte write with duplicate frame and minimal rejection. The tests also cover RAM and scratch word access, compressed upload, explicit sector and chip erase, an unknown XR809 ROM and a jump to an emulator stop address. Separate ROM pin tests include two XR872 captures. |
+| XR806, XR809, XR872 | All six images across 14 package and variant combinations and six supplemental boots. UART handoff, capabilities, product, JEDEC, synthetic OTP and eFuse responses, CRC, CE SHA-256 register sequencing and timeout recovery, baud rejection and acceptance, 257-byte partial update, raw XMODEM with NAK, full compressed 32769-byte write with duplicate frame and minimal rejection. The tests also cover RAM and scratch word access, compressed upload, explicit sector and chip erase, XR809 SetPC and a second boot with blank ROM and a jump to an emulator stop address. Separate ROM pin tests include two XR872 captures. |
 | LN882H, LN8825 | Both image variants, synthetic clocks and registers, mapped reads and CRC. LN882H ROM CRC16/32 against independent references. LN8825 uses modeled ROM memory functions. |
 | OPL1000A2, RDA5981, MT7697 | Both variants, startup and UART transfers. OPL uses captured flash and digest routines with modeled SPI. RDA uses deferred DMA. MT uses a strict SRAM boundary, ten accelerator message lengths and a bounded exception handler test. Separate captured ROM calls check SFC, page or sector behaviour. |
 | RTL8710C | Both variants with the RTL8720CF capture and simulated loader state, timer, UART and SPI. Flash present and absent. This is evidence about a related ROM, with no claim that revisions are interchangeable. |
@@ -28,12 +38,13 @@ The [merge](https://github.com/divadiow/w800_stub/commit/6f1c09c10f40266ca21c8ca
 | GD32VW553 | Both variants in RV32 emulation, three UARTs and three product cases. Startup, limits, CRC, simulated hash peripheral, timeout and baud. Native flash controller failure tests. |
 | ECR6600, TR6260, W800 | Native driver fixtures, command profiles, image validation and [startup models](rom/startup.py) through the first C call. ECR6600 and TR6260 run the C startup routines with simulated CPU primitives. TR6260 ROM offsets and CRC table were checked statically. No NDS32 or C-SKY CPU execution. |
 
-The **28 CPU-executed images** cover all ARM and RISC-V builds. The matrix covers all advertised command codes using substitute hardware callbacks. Distinct hardware cases are modeled only where documented. The [native function inventory](native-coverage.csv) records **400 of 424 matched C definitions entered** during an instrumented UBSan run. These include all 36 XR chip-specific functions and all 21 shared XR SPI routines. The inventory excludes assembly, inline headers, most third-party code and all Unicorn runs.
+The **28 CPU-executed images** cover all ARM and RISC-V builds. The matrix covers all advertised command codes using substitute hardware callbacks. Distinct hardware cases are modeled only where documented. The [instrumented UBSan run](native_coverage.py) entered **385 of 411 matched C definitions**, including all 29 XR chip-specific functions, all 20 shared SPI routines and the shared CE driver. Generate the per-function CSV with the command in [the test instructions](README.md#native-function-inventory-and-offline-cpu-runs). The measurement excludes assembly, inline headers, most third-party code and all Unicorn runs.
 
-The 24 rows without a native trace have separate packaged CPU checks. The table maps them to observed behaviour. Inlining and link-time optimisation prevent inferring a symbol or branch coverage percentage from those checks.
+The 26 remaining definitions map to the following packaged CPU checks. Optimisation and inlining prevent inferring a symbol or branch coverage percentage from those checks.
 
 | Native gaps | Definitions | Evidence from the packaged binaries |
 |---|---:|---|
+| XR shared reset and C startup | 2 | [XR boots](rom/xr_smoke.py) start at the first instruction with dirty RAM and follow execution through a complete UART session. |
 | GD32 reset and C start | 2 | [RV32](rom/gd_smoke.py) starts at the load address and checks the stack, UART and first frame. |
 | LN8825, LN882H, OPL1000A2, RDA5981 and MT7697 start paths | 7 | [Legacy ARM](rom/legacy_smoke.py) follows the loader entry or reset vectors through a successful exchange. |
 | MT7697 digest and default exception handler | 2 | The same suite observes accelerator buffer transfers and the first ERR record through the HardFault vector. |
@@ -42,7 +53,7 @@ The 24 rows without a native trace have separate packaged CPU checks. The table 
 
 **MT7697 timing limit.** The existing driver delays eight loop iterations before consuming the accelerator output. Both images passed with completion after 1, 4, 8 and 16 simulated basic blocks. With 100 blocks both tried to read before completion. The [SDK wrapper](https://github.com/robbie-cao/mt7687/blob/5a5f8440a5cb37d6a143ff10774e431463dd0c7c/driver/chip/mt7687/src/hal_sha.c#L144-L191) does not specify a hardware completion flag. The simulated delay cannot establish a silicon defect or a safe replacement interval. Check this on hardware against an independent digest, including long inputs and repeated runs.
 
-The ten hash-matched reference inputs came from existing project captures and [FlashDumps](https://github.com/divadiow/FlashDumps/tree/bac3548c229d5d1246bdfaaf2a35f11d4c210664). [ROM checks](rom/legacy_rom.py), [XR GPIO checks](rom/xr_pins.py) and [XR809 digest tests](rom/xr809_rom.py) pin the exact input hashes. Models test interactions, including error paths. They cannot establish electrical timing, real reset state, cache coherency, physical write protection, silicon-specific calibration, power-loss recovery or host compatibility. See the [hardware checklist](README.md#behaviour-to-check-on-hardware).
+The ten hash-matched reference inputs came from existing project captures and [FlashDumps](https://github.com/divadiow/FlashDumps/tree/bac3548c229d5d1246bdfaaf2a35f11d4c210664). [ROM checks](rom/legacy_rom.py), [XR GPIO checks](rom/xr_pins.py) and [XR809 SetPC tests](rom/xr_smoke.py) pin the exact input hashes. Models test interactions, including error paths. They cannot establish electrical timing, real reset state, cache coherency, physical write protection, silicon-specific calibration, power-loss recovery or host compatibility. See the [hardware checklist](README.md#behaviour-to-check-on-hardware).
 
 ## Original review challenges
 
