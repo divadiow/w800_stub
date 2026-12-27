@@ -27,3 +27,26 @@ The image check covers gzip integrity, word alignment, the compiled command list
 - Verify that Realtek KV reads leave flash unchanged, that SET can initialise a blank partition, and that SET refuses an unrecognised nonblank partition.
 
 Native tests cannot establish physical flash timings, vendor ROM behaviour, cache coherency, status-register persistence, or power-loss recovery.
+
+## Native function inventory and offline CPU runs
+
+The [review](REVIEW.md) lists the evidence for each original review change. The [XR notes](XR.md) describe the handoff and remaining physical checks.
+
+```sh
+HOST_CC="gcc -fsanitize=undefined -fno-sanitize-recover=all" python3 tests/native_coverage.py > /tmp/native.csv
+python3 -m pip install unicorn==2.1.4
+python3 tests/rom/run.py build/all /path/to/roms/*.bin
+```
+
+Use a Linux virtual environment for Unicorn. The last command also accepts the root of an extracted workflow artifact instead of `build/all`. It matches the local input files by hash and uses temporary symlinks. Supply the ten reference ROM captures listed in [legacy_rom.py](rom/legacy_rom.py) and [xr_pins.py](rom/xr_pins.py), counting XR806 once. These files are external inputs and are never downloaded by the tests. Run Python with assertions enabled.
+
+The scripts can also be used independently. For example the following tests require only the specified packaged images.
+
+```sh
+python3 tests/rom/xr_smoke.py XR872 build/all/XR872_Stub.bin --xmodem
+python3 tests/rom/rtl_bd_smoke.py build/all
+python3 tests/rom/rtl_e_smoke.py build/all
+python3 tests/rom/gd_smoke.py build/all/GD32VW553_Stub.bin
+```
+
+The native matrix uses production command dispatch and platform feature flags with substitute hardware callbacks. Focused tests separately exercise actual driver functions. The CPU tests boot packaged code, with selected real ROM routines or modeled vendor calls and synthetic peripherals. Unicorn lacks some target-specific instructions. The GD32 test models two CSR operations and decodes the unsupported RV32 bit instructions it encounters. The RTL8720E and RTL8721DA test models DLS and LE. Unexpected instruction faults fail the tests.

@@ -39,6 +39,20 @@ def check_image(path, target, minimal):
     image = gzip.decompress(path.read_bytes())
     assert len(image) % 4 == 0, path
     assert image.count(commands(target, minimal)) == 1, path
+    if target in {"RTL8710B", "RTL8720D", "RTL8720E", "RTL8721DA"}:
+        origin = {"RTL8710B": 0x10002000, "RTL8720D": 0x82000}.get(target, 0x3000a020)
+        table = unpack_from("<5I" if target == "RTL8710B" else "<6I", image)
+        assert len(set(table)) == 1 and table[0] & 1, path
+        offset = table[0] - 1 - origin
+        assert 0 <= offset < len(image), path
+        if target in {"RTL8720E", "RTL8721DA"}:
+            assert image[offset:offset+2] == b"\x72\xb6", path
+    if target == "MT7697":
+        sp, pc = unpack_from("<II", image)
+        assert sp == 0x20038000 and pc == 0x20000081, path
+        assert image[128:130] == b"\x72\xb6", path
+    if target == "RDA5981":
+        assert image[:2] == b"\x72\xb6", path
     if target == "XR809":
         assert unpack_from("<II", image) == (0x50000, 0x10101), path
         assert image[0x100:0x102] == b"\x72\xb6", path  # cpsid i
