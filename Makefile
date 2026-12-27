@@ -41,12 +41,15 @@ OBJS += $(SRCS_C:%.c=$(BUILD_DIR)/%.o)
 
 all: $(FINAL)
 
+.DELETE_ON_ERROR:
+
 $(BUILD_DIR):
 	@mkdir -p $@
 
 # Track configuration changes even when switching variants in a single tree.
+$(BUILD_DIR)/flags: export STUB_FLAGS := $(CC) $(CFLAGS) $(LDFLAGS) $(SRCS_C) $(SRCS_S)
 $(BUILD_DIR)/flags: FORCE | $(BUILD_DIR)
-	$(file >$@.tmp,$(CC) $(CFLAGS) $(LDFLAGS) $(SRCS_C) $(SRCS_S))
+	@printf '%s\n' "$$STUB_FLAGS" > $@.tmp
 	@cmp -s $@.tmp $@ && rm -f $@.tmp || mv -f $@.tmp $@
 
 $(OBJS): $(BUILD_DIR)/flags $(MAKEFILE_LIST) | prebuild
@@ -62,7 +65,7 @@ $(BUILD_DIR)/%.o : %.S | $(BUILD_DIR)
 	@echo "build $<"
 	@$(CC) $(CFLAGS) -MMD -MP -c $< -o $@
 
-$(ELF): $(OBJS) platforms/$(PLATFORM)/stub.ld
+$(ELF): $(OBJS) platforms/$(PLATFORM)/stub.ld $(filter %.o %.a,$(LDFLAGS))
 	@echo "link $@"
 	@$(CC) $(LDFLAGS) $(OBJS) -o $@
 	@$(SIZE) $@
